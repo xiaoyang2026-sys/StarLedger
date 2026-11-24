@@ -25,6 +25,7 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastCapturedKey: String = ""
     private var lastCapturedTime: Long = 0L
+    private var lastDebugLogTime: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,9 +42,20 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (event.packageName?.toString() != WECHAT_PACKAGE) return
 
-        val root = rootInActiveWindow ?: return
         val texts = mutableListOf<String>()
-        collectTexts(root, texts, 0)
+        // Scan all interactive WeChat windows (captures payment bottom sheets & dialogs too)
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        var scannedAny = false
+        for (win in allWindows) {
+            val winRoot = win.root ?: continue
+            if (winRoot.packageName?.toString() == WECHAT_PACKAGE) {
+                collectTexts(winRoot, texts, 0)
+                scannedAny = true
+            }
+        }
+        if (!scannedAny) {
+            rootInActiveWindow?.let { collectTexts(it, texts, 0) }
+        }
 
         if (texts.isEmpty()) return
 
@@ -65,11 +77,28 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         // 2. Inspect WeChat "支付成功" / "转账成功" / "微信支付凭证" screens
         val isPaySuccessScreen = texts.any {
-            it == "支付成功" || it == "付款成功" || it == "转账成功" ||
+            it == "支付成功" || it == "付款成功" || it == "转账成功" || it == "支付完成" ||
                 it == "微信支付凭证" || it.contains("支付成功，对方已收款") ||
-                it.contains("使用零钱支付") || it.contains("使用银行卡支付")
+                it.contains("使用零钱支付") || it.contains("使用银行卡支付") ||
+                it == "查看交易详情" || it == "账单详情"
         }
-        if (!isPaySuccessScreen) return
+        if (!isPaySuccessScreen) {
+            // Log payment-related screens that didn't match so we can diagnose any special WeChat UI
+            val now = System.currentTimeMillis()
+            val looksLikePayUi = prePayee == null && texts.any {
+                it.contains("付款") || it.contains("支付") || it.contains("转账") || it.contains("¥") || it.contains("￥")
+            }
+            if (looksLikePayUi && now - lastDebugLogTime > 6_000L) {
+                lastDebugLogTime = now
+                WeChatNotificationListenerService.appendExternalLog(
+                    "accessibility",
+                    "无障碍扫到微信支付相关页",
+                    texts.take(16).joinToString(" | ").take(180),
+                    "诊断日志"
+                )
+            }
+            return
+        }
 
         val parsed = parsePaySuccessTexts(texts)
         if (parsed == null) {
@@ -208,8 +237,10 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         fun parsePrePayeeTexts(texts: List<String>): String? {
             val isPrePayScreen = texts.any {
                 it.startsWith("付款给") || it.startsWith("转账给") ||
-                    it == "添加付款备注" || it == "添加转账说明" ||
-                    it == "请输入支付密码" || it == "付款金额" || it == "转账金额"
+                    it == "添加备注" || it == "添加付款备注" || it == "添加转账说明" ||
+                    it == "请输入支付密码" || it.contains("指纹") || it.contains("面容") ||
+                    it == "付款金额" || it == "转账金额" || it == "确认支付" || it == "立即支付" ||
+                    (it == "金额" && texts.any { x -> x == "付款" || x == "转账" || x == "支付" })
             }
             if (!isPrePayScreen) return null
 

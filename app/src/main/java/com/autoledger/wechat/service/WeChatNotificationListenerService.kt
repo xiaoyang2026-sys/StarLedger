@@ -52,6 +52,7 @@ class WeChatNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
+        if (pkg == applicationContext.packageName) return
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: Bundle.EMPTY
 
