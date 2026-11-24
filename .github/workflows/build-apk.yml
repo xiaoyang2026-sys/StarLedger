@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,9 +33,24 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk WeChatAutoLedger.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: WeChatAutoLedger-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: WeChatAutoLedger.apk
           retention-days: 30
+
+      - name: Publish Release for GitHub Mobile download
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest WeChatAutoLedger.apk --clobber
+          else
+            gh release create latest WeChatAutoLedger.apk \
+              --title "微记账 最新版 (Latest)" \
+              --notes "在手机 GitHub App 中直接点击下方的 WeChatAutoLedger.apk 即可下载安装。"
+          fi

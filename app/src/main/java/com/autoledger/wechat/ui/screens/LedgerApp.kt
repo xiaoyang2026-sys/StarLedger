@@ -83,6 +83,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.autoledger.wechat.data.TransactionEntity
 import com.autoledger.wechat.data.TransactionSource
 import com.autoledger.wechat.data.TransactionType
+import com.autoledger.wechat.service.NotificationLogEntry
+import com.autoledger.wechat.service.WeChatNotificationListenerService
 import com.autoledger.wechat.ui.LedgerViewModel
 import com.autoledger.wechat.ui.MonthlyUiState
 import com.autoledger.wechat.ui.components.TransactionEditorSheet
@@ -118,6 +120,8 @@ fun LedgerApp(viewModel: LedgerViewModel) {
     val uiState by viewModel.monthlyState.collectAsState()
     val editingTx by viewModel.editingTransaction.collectAsState()
     val isCreatingNew by viewModel.isCreatingNew.collectAsState()
+    val serviceConnected by WeChatNotificationListenerService.isConnected.collectAsState()
+    val recentLogs by WeChatNotificationListenerService.recentLogs.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var listenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
@@ -128,6 +132,9 @@ fun LedgerApp(viewModel: LedgerViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 listenerEnabled = isNotificationListenerEnabled(context)
                 postNotifGranted = isPostNotificationGranted(context)
+                if (listenerEnabled && !WeChatNotificationListenerService.isConnected.value) {
+                    WeChatNotificationListenerService.triggerRebind(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -206,7 +213,12 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                 0 -> LedgerListTab(
                     uiState = uiState,
                     listenerEnabled = listenerEnabled,
+                    serviceConnected = serviceConnected,
                     onOpenListenerSettings = { openNotificationListenerSettings(context) },
+                    onRebindService = {
+                        WeChatNotificationListenerService.triggerRebind(context)
+                        scope.launch { snackbarHostState.showSnackbar("已请求系统重新绑定监听服务") }
+                    },
                     onPrevMonth = { viewModel.previousMonth() },
                     onNextMonth = { viewModel.nextMonth() },
                     onClickItem = { viewModel.openEditSheet(it) }
@@ -220,8 +232,14 @@ fun LedgerApp(viewModel: LedgerViewModel) {
 
                 2 -> SettingsTab(
                     listenerEnabled = listenerEnabled,
+                    serviceConnected = serviceConnected,
                     postNotifGranted = postNotifGranted,
+                    recentLogs = recentLogs,
                     onOpenListenerSettings = { openNotificationListenerSettings(context) },
+                    onRebindService = {
+                        WeChatNotificationListenerService.triggerRebind(context)
+                        scope.launch { snackbarHostState.showSnackbar("已请求系统重新绑定监听服务") }
+                    },
                     onRequestPostNotif = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -257,7 +275,9 @@ fun LedgerApp(viewModel: LedgerViewModel) {
 private fun LedgerListTab(
     uiState: MonthlyUiState,
     listenerEnabled: Boolean,
+    serviceConnected: Boolean,
     onOpenListenerSettings: () -> Unit,
+    onRebindService: () -> Unit,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onClickItem: (TransactionEntity) -> Unit
@@ -275,7 +295,9 @@ private fun LedgerListTab(
         item {
             PermissionBanner(
                 listenerEnabled = listenerEnabled,
-                onOpenSettings = onOpenListenerSettings
+                serviceConnected = serviceConnected,
+                onOpenSettings = onOpenListenerSettings,
+                onRebindService = onRebindService
             )
         }
 
@@ -355,10 +377,13 @@ private fun LedgerListTab(
 @Composable
 private fun PermissionBanner(
     listenerEnabled: Boolean,
-    onOpenSettings: () -> Unit
+    serviceConnected: Boolean,
+    onOpenSettings: () -> Unit,
+    onRebindService: () -> Unit
 ) {
-    val bgColor = if (listenerEnabled) WeChatGreenContainer else Color(0xFFFFF3E0)
-    val contentColor = if (listenerEnabled) Color(0xFF056031) else Color(0xFFE65100)
+    val isReady = listenerEnabled && serviceConnected
+    val bgColor = if (isReady) WeChatGreenContainer else Color(0xFFFFF3E0)
+    val contentColor = if (isReady) Color(0xFF056031) else Color(0xFFE65100)
 
     Surface(
         color = bgColor,
@@ -366,31 +391,36 @@ private fun PermissionBanner(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable { if (!listenerEnabled) onOpenSettings() }
+            .clickable {
+                when {
+                    !listenerEnabled -> onOpenSettings()
+                    !serviceConnected -> onRebindService()
+                }
+            }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (listenerEnabled) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                imageVector = if (isReady) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
                 contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = if (listenerEnabled) {
-                    "微信支付自动记账已开启 · 静默监听中"
-                } else {
-                    "尚未开启通知读取权限，点击去开启自动记账"
+                text = when {
+                    isReady -> "微信支付自动记账已连接 · 静默监听中"
+                    listenerEnabled -> "权限已给但后台服务未连接，点击重连（或重开权限开关）"
+                    else -> "尚未开启通知读取权限，点击去开启自动记账"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = contentColor,
                 modifier = Modifier.weight(1f)
             )
-            if (!listenerEnabled) {
+            if (!isReady) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = null,
@@ -690,8 +720,11 @@ private fun StatsTab(
 @Composable
 private fun SettingsTab(
     listenerEnabled: Boolean,
+    serviceConnected: Boolean,
     postNotifGranted: Boolean,
+    recentLogs: List<NotificationLogEntry>,
     onOpenListenerSettings: () -> Unit,
+    onRebindService: () -> Unit,
     onRequestPostNotif: () -> Unit,
     onSimulatePayment: () -> Unit,
     onExportCsv: () -> Unit
@@ -728,13 +761,26 @@ private fun SettingsTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("1. 通知读取权限（核心）", fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = if (listenerEnabled) "已开启，正在监听微信支付通知" else "未开启，无法自动读取微信支付通知",
+                                text = when {
+                                    listenerEnabled && serviceConnected -> "已开启且服务已实时连接"
+                                    listenerEnabled -> "权限已开启，但系统尚未绑定服务（请点重连或关开一次权限）"
+                                    else -> "未开启，无法自动读取微信支付通知"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Button(onClick = onOpenListenerSettings) {
                             Text(if (listenerEnabled) "去查看" else "去开启")
+                        }
+                    }
+
+                    if (listenerEnabled && !serviceConnected) {
+                        OutlinedButton(
+                            onClick = onRebindService,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("手动重新绑定监听服务")
                         }
                     }
 
@@ -794,6 +840,50 @@ private fun SettingsTab(
                         Icon(Icons.Rounded.Download, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("导出全部账单为 CSV")
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("微信通知抓包日志（最近 20 条）", fontWeight = FontWeight.Bold)
+                    if (recentLogs.isEmpty()) {
+                        Text(
+                            text = "暂未收到微信通知记录。若付款后这里仍为空，请在系统通知读取权限里将「微记账」先关闭再重新打开。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        recentLogs.forEach { log ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFF6F7F9))
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "[${log.time}] ${log.status}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WeChatGreen
+                                )
+                                Text(
+                                    text = "标题: ${log.title} | 内容: ${log.content}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
