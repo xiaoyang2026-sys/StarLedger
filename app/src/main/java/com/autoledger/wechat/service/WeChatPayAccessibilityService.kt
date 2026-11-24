@@ -47,7 +47,23 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         if (texts.isEmpty()) return
 
-        // Inspect WeChat "支付成功" / "转账成功" / "微信支付凭证" screens
+        // 1. Pre-payment screen detection (QR code scan, transfer input, password dialog)
+        val prePayee = parsePrePayeeTexts(texts)
+        if (prePayee != null) {
+            val now = System.currentTimeMillis()
+            if (prePayee != pendingPayeeName || now - pendingPayeeTime > 5_000L) {
+                pendingPayeeName = prePayee
+                pendingPayeeTime = now
+                WeChatNotificationListenerService.appendExternalLog(
+                    "accessibility",
+                    "预缓存收款人: $prePayee",
+                    "扫码/转账输入页已捕获，等待付款通知配对",
+                    "已预缓存"
+                )
+            }
+        }
+
+        // 2. Inspect WeChat "支付成功" / "转账成功" / "微信支付凭证" screens
         val isPaySuccessScreen = texts.any {
             it == "支付成功" || it == "付款成功" || it == "转账成功" ||
                 it == "微信支付凭证" || it.contains("支付成功，对方已收款") ||
@@ -171,6 +187,67 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        @Volatile
+        private var pendingPayeeName: String? = null
+
+        @Volatile
+        private var pendingPayeeTime: Long = 0L
+
+        fun consumeRecentPendingPayee(maxAgeMs: Long = 90_000L): String? {
+            val name = pendingPayeeName ?: return null
+            if (System.currentTimeMillis() - pendingPayeeTime <= maxAgeMs) {
+                pendingPayeeName = null
+                return name
+            }
+            return null
+        }
+
+        private val PRE_PAY_PREFIX_REGEX = Regex("""^(?:付款给|转账给|向)\s*(.+?)(?:\s*付款)?$""")
+
+        fun parsePrePayeeTexts(texts: List<String>): String? {
+            val isPrePayScreen = texts.any {
+                it.startsWith("付款给") || it.startsWith("转账给") ||
+                    it == "添加付款备注" || it == "添加转账说明" ||
+                    it == "请输入支付密码" || it == "付款金额" || it == "转账金额"
+            }
+            if (!isPrePayScreen) return null
+
+            // Pattern A: "付款给 帅哥他妈" or "转账给 帅哥他妈" in one node
+            for (t in texts) {
+                val m = PRE_PAY_PREFIX_REGEX.find(t)
+                if (m != null) {
+                    val candidate = m.groupValues[1].trim()
+                    if (isValidMerchantCandidate(candidate)) {
+                        return candidate
+                    }
+                }
+            }
+
+            // Pattern B: "付款给" / "转账给" followed by the payee name in the next node
+            for (i in 0 until texts.lastIndex) {
+                val t = texts[i]
+                if (t == "付款给" || t == "转账给" || t == "收款方") {
+                    val next = texts[i + 1].trim()
+                    if (isValidMerchantCandidate(next)) {
+                        return next
+                    }
+                }
+            }
+
+            // Pattern C: Name right above "付款金额" / "转账金额"
+            val amtLabelIdx = texts.indexOfFirst { it == "付款金额" || it == "转账金额" || it == "金额" }
+            if (amtLabelIdx > 0) {
+                for (i in (amtLabelIdx - 1) downTo maxOf(0, amtLabelIdx - 4)) {
+                    val candidate = texts[i].trim()
+                    if (isValidMerchantCandidate(candidate)) {
+                        return candidate
+                    }
+                }
+            }
+
+            return null
+        }
 
         private val IGNORE_LABELS = setOf(
             "支付成功", "付款成功", "转账成功", "完成", "确定", "返回",

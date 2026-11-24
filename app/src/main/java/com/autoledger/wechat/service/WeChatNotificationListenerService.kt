@@ -179,16 +179,28 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             )
             if (duplicate != null) return null
 
-            val learnedCategory = db.merchantRuleDao().findByMerchant(parsed.merchant)?.category
-            val finalCategory = learnedCategory ?: parsed.category
+            val finalMerchant = if (parsed.merchant == "微信支付" || parsed.merchant.isBlank()) {
+                WeChatPayAccessibilityService.consumeRecentPendingPayee() ?: parsed.merchant
+            } else {
+                parsed.merchant
+            }
+
+            val learnedCategory = db.merchantRuleDao().findByMerchant(finalMerchant)?.category
+            val inferredCategory = if (finalMerchant != parsed.merchant) {
+                WeChatNotificationParser.inferCategory(parsed.type, finalMerchant, finalMerchant)
+            } else {
+                parsed.category
+            }
+            val finalCategory = learnedCategory ?: inferredCategory
+            val finalNote = if (finalMerchant != "微信支付" && finalMerchant != "微信收款") "" else parsed.note
             val activeLedgerId = AppPrefs.getActiveLedgerId(context)
 
             val entity = TransactionEntity(
                 amount = parsed.amount,
                 type = parsed.type,
                 category = finalCategory,
-                merchant = parsed.merchant,
-                note = parsed.note,
+                merchant = finalMerchant,
+                note = finalNote,
                 source = TransactionSource.WECHAT_AUTO,
                 rawNotification = raw,
                 timestamp = now,

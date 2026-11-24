@@ -103,4 +103,13 @@ class WeChatNotificationParserTest {
         )
         assertEquals("娱乐休闲", cat)
     }
+
+    @Test
+    fun extractPrePayeeFromQrScanScreen() {
+        val qrTexts = listOf("付款给", "帅哥他妈", "付款金额", "¥", "添加付款备注")
+        assertEquals("帅哥他妈", WeChatPayAccessibilityService.parsePrePayeeTexts(qrTexts))
+
+        val singleLineTexts = listOf("付款给 瑞幸咖啡", "金额", "添加付款备注")
+        assertEquals("瑞幸咖啡", WeChatPayAccessibilityService.parsePrePayeeTexts(singleLineTexts))
+    }
 }
