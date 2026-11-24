@@ -27,6 +27,12 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         _isConnected.value = true
+        WeChatNotificationListenerService.appendExternalLog(
+            "accessibility",
+            "无障碍服务已连接",
+            "微信收款商户识别已就绪",
+            "运行中"
+        )
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -42,17 +48,34 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         // Inspect WeChat "支付成功" / "转账成功" / "微信支付凭证" screens
         val isPaySuccessScreen = texts.any {
             it == "支付成功" || it == "付款成功" || it == "转账成功" ||
-                it == "微信支付凭证" || it.contains("支付成功，对方已收款")
+                it == "微信支付凭证" || it.contains("支付成功，对方已收款") ||
+                it.contains("使用零钱支付") || it.contains("使用银行卡支付")
         }
         if (!isPaySuccessScreen) return
 
-        val parsed = parsePaySuccessTexts(texts) ?: return
+        val parsed = parsePaySuccessTexts(texts)
+        if (parsed == null) {
+            WeChatNotificationListenerService.appendExternalLog(
+                "accessibility",
+                "无障碍检测到支付页但未解析出商户",
+                texts.takeLast(12).joinToString(" | ").take(180),
+                "未匹配"
+            )
+            return
+        }
         val now = System.currentTimeMillis()
         val key = "${parsed.merchant}_${parsed.amount}"
         if (key == lastCapturedKey && now - lastCapturedTime < 20_000L) return
 
         lastCapturedKey = key
         lastCapturedTime = now
+
+        WeChatNotificationListenerService.appendExternalLog(
+            "accessibility",
+            "无障碍识别到商户: ${parsed.merchant}",
+            "金额 ¥${parsed.amount} | 原文: ${texts.takeLast(10).joinToString(" / ").take(120)}",
+            "尝试补全商户"
+        )
 
         serviceScope.launch {
             mergeOrInsertMerchant(parsed.merchant, parsed.amount)
@@ -70,10 +93,15 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     }
 
     private fun collectTexts(node: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
-        if (node == null || depth > 18 || out.size > 60) return
+        if (node == null || depth > 24 || out.size > 250) return
         val text = node.text?.toString()?.trim()
         if (!text.isNullOrEmpty()) {
             out.add(text)
+        } else {
+            val desc = node.contentDescription?.toString()?.trim()
+            if (!desc.isNullOrEmpty() && desc.length <= 40) {
+                out.add(desc)
+            }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -87,7 +115,7 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         val recent = dao.findRecentByAmount(
             type = TransactionType.EXPENSE,
             amount = amount,
-            sinceMillis = now - 30_000L
+            sinceMillis = now - 300_000L
         )
         val newCategory = WeChatNotificationParser.inferCategory(
             type = TransactionType.EXPENSE,

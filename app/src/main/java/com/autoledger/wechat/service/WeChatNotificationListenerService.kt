@@ -135,6 +135,10 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             }
         }
 
+        fun appendExternalLog(pkg: String, title: String, content: String, status: String) {
+            appendLog(pkg, title, content, status)
+        }
+
         private fun appendLog(pkg: String, title: String, content: String, status: String) {
             val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
             val entry = NotificationLogEntry(
