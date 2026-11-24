@@ -7,10 +7,12 @@ import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.autoledger.wechat.data.AppPrefs
 import com.autoledger.wechat.data.LedgerDatabase
 import com.autoledger.wechat.data.TransactionEntity
 import com.autoledger.wechat.data.TransactionSource
 import com.autoledger.wechat.parser.WeChatNotificationParser
+import com.autoledger.wechat.widget.LedgerWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -161,7 +163,8 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             val raw = listOfNotNull(title?.takeIf { it.isNotBlank() }, text?.takeIf { it.isNotBlank() })
                 .joinToString(" | ")
 
-            val dao = LedgerDatabase.getInstance(context).transactionDao()
+            val db = LedgerDatabase.getInstance(context)
+            val dao = db.transactionDao()
             val now = System.currentTimeMillis()
             val duplicate = dao.findRecentDuplicate(
                 type = parsed.type,
@@ -176,20 +179,26 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             )
             if (duplicate != null) return null
 
+            val learnedCategory = db.merchantRuleDao().findByMerchant(parsed.merchant)?.category
+            val finalCategory = learnedCategory ?: parsed.category
+            val activeLedgerId = AppPrefs.getActiveLedgerId(context)
+
             val entity = TransactionEntity(
                 amount = parsed.amount,
                 type = parsed.type,
-                category = parsed.category,
+                category = finalCategory,
                 merchant = parsed.merchant,
                 note = parsed.note,
                 source = TransactionSource.WECHAT_AUTO,
                 rawNotification = raw,
-                timestamp = now
+                timestamp = now,
+                ledgerId = activeLedgerId
             )
 
             val id = dao.insert(entity)
             val saved = entity.copy(id = id)
             LedgerNotificationHelper.showRecordedNotification(context, saved)
+            LedgerWidgetProvider.requestUpdate(context)
             appendLog(
                 pkg = pkg,
                 title = title.orEmpty(),

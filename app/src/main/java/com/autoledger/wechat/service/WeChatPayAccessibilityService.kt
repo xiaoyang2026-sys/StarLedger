@@ -3,11 +3,13 @@ package com.autoledger.wechat.service
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.autoledger.wechat.data.AppPrefs
 import com.autoledger.wechat.data.LedgerDatabase
 import com.autoledger.wechat.data.TransactionEntity
 import com.autoledger.wechat.data.TransactionSource
 import com.autoledger.wechat.data.TransactionType
 import com.autoledger.wechat.parser.WeChatNotificationParser
+import com.autoledger.wechat.widget.LedgerWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -110,21 +112,22 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun mergeOrInsertMerchant(merchant: String, amount: Double) {
-        val dao = LedgerDatabase.getInstance(applicationContext).transactionDao()
+        val db = LedgerDatabase.getInstance(applicationContext)
+        val dao = db.transactionDao()
         val now = System.currentTimeMillis()
         val recent = dao.findRecentByAmount(
             type = TransactionType.EXPENSE,
             amount = amount,
             sinceMillis = now - 300_000L
         )
-        val newCategory = WeChatNotificationParser.inferCategory(
+        val learnedCategory = db.merchantRuleDao().findByMerchant(merchant)?.category
+        val newCategory = learnedCategory ?: WeChatNotificationParser.inferCategory(
             type = TransactionType.EXPENSE,
             merchant = merchant,
             text = merchant
         )
 
         if (recent != null) {
-            // Enrich the notification-captured transaction with the real merchant name!
             val isGenericMerchant = recent.merchant == "微信支付" ||
                 recent.merchant == "订单金额" ||
                 recent.merchant.isBlank()
@@ -136,11 +139,12 @@ class WeChatPayAccessibilityService : AccessibilityService() {
                 }
                 val updated = recent.copy(
                     merchant = merchant,
-                    category = if (recent.category == "其他") newCategory else recent.category,
+                    category = learnedCategory ?: if (recent.category == "其他") newCategory else recent.category,
                     note = cleanedNote
                 )
                 dao.update(updated)
                 LedgerNotificationHelper.showRecordedNotification(applicationContext, updated)
+                LedgerWidgetProvider.requestUpdate(applicationContext)
             }
         } else {
             val entity = TransactionEntity(
@@ -151,10 +155,12 @@ class WeChatPayAccessibilityService : AccessibilityService() {
                 note = "",
                 source = TransactionSource.WECHAT_AUTO,
                 rawNotification = "支付成功页识别 | $merchant ¥$amount",
-                timestamp = now
+                timestamp = now,
+                ledgerId = AppPrefs.getActiveLedgerId(applicationContext)
             )
             val id = dao.insert(entity)
             LedgerNotificationHelper.showRecordedNotification(applicationContext, entity.copy(id = id))
+            LedgerWidgetProvider.requestUpdate(applicationContext)
         }
     }
 

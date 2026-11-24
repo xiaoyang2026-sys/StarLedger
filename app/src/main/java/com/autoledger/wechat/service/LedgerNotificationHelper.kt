@@ -56,9 +56,17 @@ object LedgerNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val sign = if (transaction.type == TransactionType.INCOME) "+" else "-"
+        val sign = when (transaction.type) {
+            TransactionType.INCOME -> "+"
+            TransactionType.REFUND -> "退+"
+            else -> "-"
+        }
         val formattedAmount = String.format(Locale.CHINA, "%.2f", transaction.amount)
-        val title = "已自动记账 · ${transaction.category}"
+        val title = if (transaction.type == TransactionType.REFUND) {
+            "已自动冲抵退款 · ${transaction.category}"
+        } else {
+            "已自动记账 · ${transaction.category}"
+        }
         val body = "${sign}¥$formattedAmount · ${transaction.merchant}（点击修改）"
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)

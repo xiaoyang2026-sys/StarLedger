@@ -82,4 +82,25 @@ class WeChatNotificationParserTest {
         )
         assertNull(result)
     }
+
+    @Test
+    fun parseWeChatRefundAsRefundOffset() {
+        val result = WeChatNotificationParser.parse(
+            title = "微信支付",
+            content = "退款到账25.00元"
+        )
+        assertNotNull(result)
+        assertEquals(TransactionType.REFUND, result!!.type)
+        assertEquals(25.00, result.amount, 0.001)
+    }
+
+    @Test
+    fun inferGameCategoryForHonorOfKings() {
+        val cat = WeChatNotificationParser.inferCategory(
+            type = TransactionType.EXPENSE,
+            merchant = "王者荣耀点券 x 10",
+            text = "王者荣耀点券 x 10"
+        )
+        assertEquals("娱乐休闲", cat)
+    }
 }

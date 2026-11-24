@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <TextView
+        android:id="@+id/widget_title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="微记账 · 默认账本"
+        android:textColor="#DDF9EA"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_primary_label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="本月预算剩余"
+        android:textColor="#E8FBF0"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_primary_value"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="¥ 0.00"
+        android:textColor="#FFFFFF"
+        android:textSize="22sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_secondary_info"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="本月已花 ¥0.00 · 今日 ¥0.00"
+        android:textColor="#E8FBF0"
+        android:textSize="11sp" />
+</LinearLayout>

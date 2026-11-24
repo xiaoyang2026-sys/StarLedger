@@ -8,7 +8,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,11 +37,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PieChart
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -52,15 +49,14 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -81,8 +77,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -96,34 +90,22 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.autoledger.wechat.data.TransactionEntity
 import com.autoledger.wechat.data.TransactionSource
 import com.autoledger.wechat.data.TransactionType
-import com.autoledger.wechat.service.NotificationLogEntry
 import com.autoledger.wechat.service.WeChatNotificationListenerService
 import com.autoledger.wechat.service.WeChatPayAccessibilityService
-import com.autoledger.wechat.ui.DailyExpensePoint
 import com.autoledger.wechat.ui.LedgerViewModel
 import com.autoledger.wechat.ui.MonthlyUiState
+import com.autoledger.wechat.ui.SubscriptionUiItem
 import com.autoledger.wechat.ui.components.TransactionEditorSheet
 import com.autoledger.wechat.ui.theme.ExpenseRed
 import com.autoledger.wechat.ui.theme.IncomeGreen
+import com.autoledger.wechat.ui.theme.RefundBlue
 import com.autoledger.wechat.ui.theme.WeChatGreen
-import com.autoledger.wechat.ui.theme.WeChatGreenContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private val CHART_COLORS = listOf(
-    Color(0xFF07C160),
-    Color(0xFF2196F3),
-    Color(0xFFFF9800),
-    Color(0xFFE91E63),
-    Color(0xFF9C27B0),
-    Color(0xFF00BCD4),
-    Color(0xFFFF5722),
-    Color(0xFF607D8B)
-)
 
 @Composable
 fun LedgerApp(viewModel: LedgerViewModel) {
@@ -135,12 +117,19 @@ fun LedgerApp(viewModel: LedgerViewModel) {
     val uiState by viewModel.monthlyState.collectAsState()
     val editingTx by viewModel.editingTransaction.collectAsState()
     val isCreatingNew by viewModel.isCreatingNew.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsState()
+    val biometricLock by viewModel.biometricLockEnabled.collectAsState()
+    val expenseCategories by viewModel.expenseCategories.collectAsState()
+    val incomeCategories by viewModel.incomeCategories.collectAsState()
+    val subscriptions by viewModel.subscriptions.collectAsState()
+    val merchantRules by viewModel.merchantRules.collectAsState()
     val serviceConnected by WeChatNotificationListenerService.isConnected.collectAsState()
     val accessibilityConnected by WeChatPayAccessibilityService.isConnected.collectAsState()
     val recentLogs by WeChatNotificationListenerService.recentLogs.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showBudgetDialog by remember { mutableStateOf(false) }
+    var showNewLedgerDialog by remember { mutableStateOf(false) }
     var listenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var postNotifGranted by remember { mutableStateOf(isPostNotificationGranted(context)) }
 
@@ -177,8 +166,48 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                         }
                     }.isSuccess
                 }
+                snackbarHostState.showSnackbar(if (ok) "账单 CSV 导出成功" else "导出失败，请重试")
+            }
+        }
+    }
+
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val json = withContext(Dispatchers.IO) { viewModel.buildJsonBackup() }
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                    }.isSuccess
+                }
+                snackbarHostState.showSnackbar(if (ok) "全量 JSON 备份已保存" else "备份失败，请重试")
+            }
+        }
+    }
+
+    val jsonImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val content = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                            .orEmpty()
+                        viewModel.restoreJsonBackup(content)
+                    }
+                }
                 snackbarHostState.showSnackbar(
-                    if (ok) "账单 CSV 导出成功" else "导出失败，请重试"
+                    result.fold(
+                        onSuccess = { count -> "恢复成功！已导入 $count 条账单及配置" },
+                        onFailure = { "备份文件格式错误，恢复失败" }
+                    )
                 )
             }
         }
@@ -198,7 +227,7 @@ fun LedgerApp(viewModel: LedgerViewModel) {
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -226,15 +255,29 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                 .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
         ) {
+            if (selectedTab == 0 || selectedTab == 1) {
+                LedgerSwitcherBar(
+                    uiState = uiState,
+                    onSelectLedger = { viewModel.selectLedger(it) },
+                    onCreateLedgerClick = { showNewLedgerDialog = true }
+                )
+            }
+
             when (selectedTab) {
                 0 -> LedgerListTab(
                     uiState = uiState,
+                    upcomingSubs = subscriptions.filter { it.entity.enabled && it.daysUntilDue <= 2 },
                     listenerEnabled = listenerEnabled,
                     serviceConnected = serviceConnected,
                     onOpenListenerSettings = { openNotificationListenerSettings(context) },
                     onRebindService = {
                         WeChatNotificationListenerService.triggerRebind(context)
                         scope.launch { snackbarHostState.showSnackbar("已请求系统重新绑定监听服务") }
+                    },
+                    onRecordSubNow = { sub ->
+                        viewModel.recordSubscriptionNow(sub) { msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
                     },
                     onOpenBudgetDialog = { showBudgetDialog = true },
                     onSearchChange = { viewModel.updateSearchQuery(it) },
@@ -246,6 +289,7 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                 1 -> StatsTab(
                     uiState = uiState,
                     onOpenBudgetDialog = { showBudgetDialog = true },
+                    onSetCategoryBudget = { cat, limit -> viewModel.setCategoryBudget(cat, limit) },
                     onPrevMonth = { viewModel.previousMonth() },
                     onNextMonth = { viewModel.nextMonth() }
                 )
@@ -255,6 +299,13 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                     serviceConnected = serviceConnected,
                     accessibilityConnected = accessibilityConnected,
                     postNotifGranted = postNotifGranted,
+                    themeMode = themeMode,
+                    biometricLockEnabled = biometricLock,
+                    ledgers = uiState.ledgers,
+                    activeLedgerId = uiState.activeLedger.id,
+                    expenseCategories = expenseCategories,
+                    subscriptions = subscriptions,
+                    merchantRules = merchantRules,
                     recentLogs = recentLogs,
                     onOpenListenerSettings = { openNotificationListenerSettings(context) },
                     onOpenAccessibilitySettings = { openAccessibilitySettings(context) },
@@ -267,6 +318,20 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     },
+                    onThemeModeChange = { viewModel.setThemeMode(it) },
+                    onBiometricLockChange = { viewModel.setBiometricLockEnabled(it) },
+                    onCreateLedger = { name, budget -> viewModel.createLedger(name, budget) },
+                    onDeleteLedger = { viewModel.deleteLedger(it) },
+                    onAddCategory = { viewModel.addCustomCategory(it, isIncome = false) },
+                    onRemoveCategory = { viewModel.removeCustomCategory(it, isIncome = false) },
+                    onAddSubscription = { name, amt, day, cat -> viewModel.saveSubscription(name, amt, day, cat) },
+                    onDeleteSubscription = { viewModel.deleteSubscription(it) },
+                    onRecordSubscriptionNow = { sub ->
+                        viewModel.recordSubscriptionNow(sub) { msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
+                    },
+                    onDeleteMerchantRule = { viewModel.deleteMerchantRule(it) },
                     onSimulatePayment = {
                         viewModel.simulateWeChatPayment { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -275,6 +340,13 @@ fun LedgerApp(viewModel: LedgerViewModel) {
                     onExportCsv = {
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date())
                         csvExportLauncher.launch("微记账_$stamp.csv")
+                    },
+                    onExportJson = {
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date())
+                        jsonExportLauncher.launch("微记账备份_$stamp.json")
+                    },
+                    onImportJson = {
+                        jsonImportLauncher.launch(arrayOf("application/json", "*/*"))
                     }
                 )
             }
@@ -283,6 +355,7 @@ fun LedgerApp(viewModel: LedgerViewModel) {
 
     if (showBudgetDialog) {
         BudgetEditDialog(
+            ledgerName = uiState.activeLedger.name,
             currentBudget = uiState.monthlyBudget,
             onDismiss = { showBudgetDialog = false },
             onSave = { newBudget ->
@@ -292,9 +365,21 @@ fun LedgerApp(viewModel: LedgerViewModel) {
         )
     }
 
+    if (showNewLedgerDialog) {
+        CreateLedgerDialog(
+            onDismiss = { showNewLedgerDialog = false },
+            onCreate = { name, budget ->
+                viewModel.createLedger(name, budget)
+                showNewLedgerDialog = false
+            }
+        )
+    }
+
     if (isCreatingNew || editingTx != null) {
         TransactionEditorSheet(
             existing = editingTx,
+            expenseCategories = expenseCategories,
+            incomeCategories = incomeCategories,
             onDismiss = { viewModel.dismissSheet() },
             onSave = { amount, type, category, merchant, note ->
                 viewModel.saveTransaction(editingTx, amount, type, category, merchant, note)
@@ -305,12 +390,42 @@ fun LedgerApp(viewModel: LedgerViewModel) {
 }
 
 @Composable
+private fun LedgerSwitcherBar(
+    uiState: MonthlyUiState,
+    onSelectLedger: (Long) -> Unit,
+    onCreateLedgerClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        uiState.ledgers.forEach { book ->
+            FilterChip(
+                selected = book.id == uiState.activeLedger.id,
+                onClick = { onSelectLedger(book.id) },
+                label = { Text(book.name) }
+            )
+        }
+        AssistChip(
+            onClick = onCreateLedgerClick,
+            label = { Text("+ 新账本") }
+        )
+    }
+}
+
+@Composable
 private fun LedgerListTab(
     uiState: MonthlyUiState,
+    upcomingSubs: List<SubscriptionUiItem>,
     listenerEnabled: Boolean,
     serviceConnected: Boolean,
     onOpenListenerSettings: () -> Unit,
     onRebindService: () -> Unit,
+    onRecordSubNow: (com.autoledger.wechat.data.SubscriptionEntity) -> Unit,
     onOpenBudgetDialog: () -> Unit,
     onSearchChange: (String) -> Unit,
     onPrevMonth: () -> Unit,
@@ -324,7 +439,7 @@ private fun LedgerListTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -334,6 +449,40 @@ private fun LedgerListTab(
                 onOpenSettings = onOpenListenerSettings,
                 onRebindService = onRebindService
             )
+        }
+
+        if (upcomingSubs.isNotEmpty()) {
+            item {
+                val first = upcomingSubs.first()
+                Surface(
+                    color = Color(0xFFFFF3E0),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = Color(0xFFE65100),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "订阅提醒：「${first.entity.name}」¥${formatMoney(first.entity.amount)} ${if (first.daysUntilDue == 0) "今天扣费" else "${first.daysUntilDue}天后扣费"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFE65100),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { onRecordSubNow(first.entity) }) {
+                            Text("记一笔")
+                        }
+                    }
+                }
+            }
         }
 
         item {
@@ -372,22 +521,21 @@ private fun LedgerListTab(
 
         if (uiState.searchQuery.isNotBlank()) {
             item {
-                val filteredExp = uiState.filteredTransactions
-                    .filter { it.type == TransactionType.EXPENSE }
-                    .sumOf { it.amount }
+                val filteredExp = (uiState.filteredTransactions.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount } -
+                    uiState.filteredTransactions.filter { it.type == TransactionType.REFUND }.sumOf { it.amount }).coerceAtLeast(0.0)
                 val filteredInc = uiState.filteredTransactions
                     .filter { it.type == TransactionType.INCOME }
                     .sumOf { it.amount }
                 Surface(
-                    color = WeChatGreenContainer,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "搜索「${uiState.searchQuery.trim()}」共 ${uiState.filteredTransactions.size} 笔 · 支出 ¥${formatMoney(filteredExp)} · 收入 ¥${formatMoney(filteredInc)}",
+                        text = "搜索「${uiState.searchQuery.trim()}」共 ${uiState.filteredTransactions.size} 笔 · 净支出 ¥${formatMoney(filteredExp)} · 收入 ¥${formatMoney(filteredInc)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF056031),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
@@ -398,7 +546,7 @@ private fun LedgerListTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(
@@ -409,16 +557,12 @@ private fun LedgerListTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = if (uiState.searchQuery.isNotBlank()) "没有匹配的账单" else "本月还没有账单",
+                            text = if (uiState.searchQuery.isNotBlank()) "没有匹配的账单" else "「${uiState.activeLedger.name}」本月暂无账单",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = if (uiState.searchQuery.isNotBlank()) {
-                                "换个关键词试试，或清空搜索查看本月全部账单。"
-                            } else {
-                                "开启通知权限后，微信付款会自动入账；也可在“设置”里点击模拟测试。"
-                            },
+                            text = "微信付款会自动入账到当前选中的账本，也可点右下角 + 手动记一笔。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -428,7 +572,8 @@ private fun LedgerListTab(
         } else {
             grouped.forEach { (dateKey, dayItems) ->
                 item(key = "header_$dateKey") {
-                    val dayExpense = dayItems.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
+                    val dayExpense = (dayItems.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount } -
+                        dayItems.filter { it.type == TransactionType.REFUND }.sumOf { it.amount }).coerceAtLeast(0.0)
                     val dayIncome = dayItems.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
                     Row(
                         modifier = Modifier
@@ -464,7 +609,7 @@ private fun LedgerListTab(
 }
 
 @Composable
-private fun BudgetProgressCard(
+fun BudgetProgressCard(
     uiState: MonthlyUiState,
     onEditBudget: () -> Unit
 ) {
@@ -473,7 +618,7 @@ private fun BudgetProgressCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onEditBudget),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp)
     ) {
         if (uiState.monthlyBudget <= 0.0) {
@@ -485,16 +630,14 @@ private fun BudgetProgressCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("本月预算", fontWeight = FontWeight.SemiBold)
+                    Text("${uiState.activeLedger.name} · 月度预算", fontWeight = FontWeight.SemiBold)
                     Text(
                         text = "未设置预算，点击设置后实时显示本月还剩多少钱",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                TextButton(onClick = onEditBudget) {
-                    Text("去设置")
-                }
+                TextButton(onClick = onEditBudget) { Text("去设置") }
             }
         } else {
             val usedRatio = (uiState.totalExpense / uiState.monthlyBudget).toFloat().coerceIn(0f, 1f)
@@ -521,7 +664,7 @@ private fun BudgetProgressCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "本月预算 ¥${formatMoney(uiState.monthlyBudget)}",
+                        text = "${uiState.activeLedger.name}预算 ¥${formatMoney(uiState.monthlyBudget)}",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -532,14 +675,14 @@ private fun BudgetProgressCard(
                         Icon(
                             Icons.Rounded.Edit,
                             contentDescription = "修改预算",
-                            tint = WeChatGreen,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "修改",
                             style = MaterialTheme.typography.labelMedium,
-                            color = WeChatGreen
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -557,7 +700,7 @@ private fun BudgetProgressCard(
                         },
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (isOver) ExpenseRed else Color(0xFF1A1C1E)
+                        color = if (isOver) ExpenseRed else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = "已用 ${String.format(Locale.CHINA, "%.0f%%", (uiState.totalExpense / uiState.monthlyBudget) * 100)}",
@@ -574,7 +717,7 @@ private fun BudgetProgressCard(
                         .height(9.dp)
                         .clip(RoundedCornerShape(5.dp)),
                     color = barColor,
-                    trackColor = Color(0xFFEDF0F2)
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
 
                 Text(
@@ -594,6 +737,7 @@ private fun BudgetProgressCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BudgetEditDialog(
+    ledgerName: String,
     currentBudget: Double,
     onDismiss: () -> Unit,
     onSave: (Double) -> Unit
@@ -607,7 +751,7 @@ private fun BudgetEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设置本月预算") },
+        title = { Text("设置「$ledgerName」月度预算") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
@@ -634,12 +778,7 @@ private fun BudgetEditDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val parsed = text.toDoubleOrNull() ?: 0.0
-                onSave(parsed)
-            }) {
-                Text("保存")
-            }
+            Button(onClick = { onSave(text.toDoubleOrNull() ?: 0.0) }) { Text("保存") }
         },
         dismissButton = {
             Row {
@@ -648,9 +787,7 @@ private fun BudgetEditDialog(
                         Text("清除", color = ExpenseRed)
                     }
                 }
-                TextButton(onClick = onDismiss) {
-                    Text("取消")
-                }
+                TextButton(onClick = onDismiss) { Text("取消") }
             }
         }
     )
@@ -664,8 +801,8 @@ private fun PermissionBanner(
     onRebindService: () -> Unit
 ) {
     val isReady = listenerEnabled && serviceConnected
-    val bgColor = if (isReady) WeChatGreenContainer else Color(0xFFFFF3E0)
-    val contentColor = if (isReady) Color(0xFF056031) else Color(0xFFE65100)
+    val bgColor = if (isReady) MaterialTheme.colorScheme.primaryContainer else Color(0xFFFFF3E0)
+    val contentColor = if (isReady) MaterialTheme.colorScheme.onPrimaryContainer else Color(0xFFE65100)
 
     Surface(
         color = bgColor,
@@ -703,18 +840,14 @@ private fun PermissionBanner(
                 modifier = Modifier.weight(1f)
             )
             if (!isReady) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = contentColor
-                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = contentColor)
             }
         }
     }
 }
 
 @Composable
-private fun MonthSummaryCard(
+fun MonthSummaryCard(
     uiState: MonthlyUiState,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit
@@ -734,7 +867,7 @@ private fun MonthSummaryCard(
                     Icon(Icons.Rounded.ChevronLeft, contentDescription = "上月", tint = Color.White)
                 }
                 Text(
-                    text = uiState.month.label(),
+                    text = "${uiState.activeLedger.name} · ${uiState.month.label()}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -744,10 +877,10 @@ private fun MonthSummaryCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "本月支出",
+                text = if (uiState.totalRefund > 0) "本月净支出（已冲抵退款 ¥${formatMoney(uiState.totalRefund)}）" else "本月支出",
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.85f)
             )
@@ -800,13 +933,14 @@ private fun TransactionRowCard(
 ) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.CHINA) }
     val isIncome = tx.type == TransactionType.INCOME
+    val isRefund = tx.type == TransactionType.REFUND
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(14.dp)
     ) {
         Row(
@@ -819,14 +953,24 @@ private fun TransactionRowCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(if (isIncome) WeChatGreenContainer else Color(0xFFF0F4F8)),
+                    .background(
+                        when {
+                            isIncome -> MaterialTheme.colorScheme.primaryContainer
+                            isRefund -> RefundBlue.copy(alpha = 0.15f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = tx.category.take(1),
+                    text = if (isRefund) "退" else tx.category.take(1),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (isIncome) IncomeGreen else Color(0xFF2D3748)
+                    color = when {
+                        isIncome -> IncomeGreen
+                        isRefund -> RefundBlue
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
 
@@ -842,16 +986,22 @@ private fun TransactionRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (tx.source == TransactionSource.WECHAT_AUTO) {
+                    val tagText = when {
+                        isRefund -> "退款冲抵"
+                        tx.source == TransactionSource.WECHAT_AUTO -> "微信自动"
+                        tx.source == TransactionSource.SUBSCRIPTION -> "订阅"
+                        else -> null
+                    }
+                    if (tagText != null) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
-                            color = WeChatGreenContainer,
+                            color = if (isRefund) RefundBlue.copy(alpha = 0.15f) else MaterialTheme.colorScheme.primaryContainer,
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = "微信自动",
+                                text = tagText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = WeChatGreen,
+                                color = if (isRefund) RefundBlue else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -877,505 +1027,23 @@ private fun TransactionRowCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
+            val amountText = when {
+                isIncome -> "+¥${formatMoney(tx.amount)}"
+                isRefund -> "退+¥${formatMoney(tx.amount)}"
+                else -> "-¥${formatMoney(tx.amount)}"
+            }
+            val amountColor = when {
+                isIncome -> IncomeGreen
+                isRefund -> RefundBlue
+                else -> ExpenseRed
+            }
+
             Text(
-                text = "${if (isIncome) "+" else "-"}¥${formatMoney(tx.amount)}",
+                text = amountText,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (isIncome) IncomeGreen else ExpenseRed
+                color = amountColor
             )
-        }
-    }
-}
-
-@Composable
-private fun StatsTab(
-    uiState: MonthlyUiState,
-    onOpenBudgetDialog: () -> Unit,
-    onPrevMonth: () -> Unit,
-    onNextMonth: () -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            MonthSummaryCard(
-                uiState = uiState,
-                onPrevMonth = onPrevMonth,
-                onNextMonth = onNextMonth
-            )
-        }
-
-        item {
-            BudgetProgressCard(
-                uiState = uiState,
-                onEditBudget = onOpenBudgetDialog
-            )
-        }
-
-        item {
-            DailyExpenseBarChartCard(
-                monthLabel = "${uiState.month.month}月",
-                dailyExpenses = uiState.dailyExpenses,
-                totalExpense = uiState.totalExpense
-            )
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(
-                        text = "支出分类占比",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    if (uiState.expenseStats.isEmpty()) {
-                        Text(
-                            text = "本月暂无支出数据",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Canvas(modifier = Modifier.size(156.dp)) {
-                                var startAngle = -90f
-                                uiState.expenseStats.forEachIndexed { index, stat ->
-                                    val sweep = stat.ratio * 360f
-                                    drawArc(
-                                        color = CHART_COLORS[index % CHART_COLORS.size],
-                                        startAngle = startAngle,
-                                        sweepAngle = sweep,
-                                        useCenter = false,
-                                        style = Stroke(width = 34f, cap = StrokeCap.Butt)
-                                    )
-                                    startAngle += sweep
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "总支出",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "¥${formatMoney(uiState.totalExpense)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        uiState.expenseStats.forEachIndexed { index, stat ->
-                            val color = CHART_COLORS[index % CHART_COLORS.size]
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "${stat.category} (${stat.count}笔)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = "¥${formatMoney(stat.amount)}  ${String.format(Locale.CHINA, "%.1f%%", stat.ratio * 100)}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                LinearProgressIndicator(
-                                    progress = { stat.ratio },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
-                                    color = color,
-                                    trackColor = Color(0xFFEDF0F2)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DailyExpenseBarChartCard(
-    monthLabel: String,
-    dailyExpenses: List<DailyExpensePoint>,
-    totalExpense: Double
-) {
-    val maxPoint = remember(dailyExpenses) { dailyExpenses.maxByOrNull { it.amount } }
-    val maxAmount = (maxPoint?.amount ?: 0.0).coerceAtLeast(1.0)
-    val activeDays = remember(dailyExpenses) { dailyExpenses.count { it.amount > 0 } }
-    var selectedDay by remember(dailyExpenses) {
-        mutableStateOf(maxPoint?.takeIf { it.amount > 0 }?.dayOfMonth)
-    }
-    val selectedPoint = dailyExpenses.firstOrNull { it.dayOfMonth == selectedDay }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "每日支出对比",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                if (activeDays > 0) {
-                    Text(
-                        text = "有消费日均 ¥${formatMoney(totalExpense / activeDays)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (totalExpense <= 0.0) {
-                Text(
-                    text = "本月暂无支出记录，消费后将在此展示每日柱状图对比。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                if (selectedPoint != null) {
-                    Surface(
-                        color = WeChatGreenContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${monthLabel}${selectedPoint.dayOfMonth}日（点击柱子切换）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF056031)
-                            )
-                            Text(
-                                text = "¥${formatMoney(selectedPoint.amount)} · ${selectedPoint.count}笔",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF056031)
-                            )
-                        }
-                    }
-                }
-
-                val scrollState = rememberScrollState()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(scrollState)
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    dailyExpenses.forEach { point ->
-                        val isSelected = point.dayOfMonth == selectedDay
-                        val isPeak = maxPoint != null && point.dayOfMonth == maxPoint.dayOfMonth && point.amount > 0
-                        val barFraction = (point.amount / maxAmount).toFloat().coerceIn(0f, 1f)
-                        val barHeightDp = if (point.amount > 0) (barFraction * 116f).coerceAtLeast(8f) else 3f
-                        val barColor = when {
-                            isSelected -> WeChatGreen
-                            isPeak -> Color(0xFFFF7043)
-                            point.amount > 0 -> Color(0xFF81C784)
-                            else -> Color(0xFFE5E9EC)
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { selectedDay = point.dayOfMonth }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (point.amount > 0 && (isSelected || isPeak)) {
-                                    if (point.amount >= 100) "${point.amount.toInt()}" else String.format(Locale.CHINA, "%.0f", point.amount)
-                                } else {
-                                    ""
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isPeak && !isSelected) Color(0xFFE64A19) else WeChatGreen,
-                                maxLines = 1
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .height(120.dp)
-                                    .fillMaxWidth(),
-                                contentAlignment = Alignment.BottomCenter
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(14.dp)
-                                        .height(barHeightDp.dp)
-                                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                                        .background(barColor)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "${point.dayOfMonth}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) WeChatGreen else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsTab(
-    listenerEnabled: Boolean,
-    serviceConnected: Boolean,
-    accessibilityConnected: Boolean,
-    postNotifGranted: Boolean,
-    recentLogs: List<NotificationLogEntry>,
-    onOpenListenerSettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onRebindService: () -> Unit,
-    onRequestPostNotif: () -> Unit,
-    onSimulatePayment: () -> Unit,
-    onExportCsv: () -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Text(
-                text = "自动记账设置",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("1. 通知读取权限（核心）", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = when {
-                                    listenerEnabled && serviceConnected -> "已开启且服务已实时连接"
-                                    listenerEnabled -> "权限已开启，但系统尚未绑定服务（请点重连或关开一次权限）"
-                                    else -> "未开启，无法自动读取微信支付通知"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = onOpenListenerSettings) {
-                            Text(if (listenerEnabled) "去查看" else "去开启")
-                        }
-                    }
-
-                    if (listenerEnabled && !serviceConnected) {
-                        OutlinedButton(
-                            onClick = onRebindService,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("手动重新绑定监听服务")
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("2. 识别“付给了谁”（无障碍）", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = if (accessibilityConnected) {
-                                    "已开启：微信支付成功时自动抓取真实商户名"
-                                } else {
-                                    "推荐开启：解决微信通知只显示“微信支付”不显示商户名的问题"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = onOpenAccessibilitySettings) {
-                            Text(if (accessibilityConnected) "已开启" else "去开启")
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("3. 记账提醒通知权限", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = if (postNotifGranted) "已开启，自动入账后会弹轻提示" else "开启后，自动入账会弹通知方便点开修改",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onRequestPostNotif,
-                            enabled = !postNotifGranted
-                        ) {
-                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (postNotifGranted) "已授权" else "授权")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("工具与测试", fontWeight = FontWeight.Bold)
-
-                    Button(
-                        onClick = onSimulatePayment,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("模拟一条微信付款通知（立即测试）")
-                    }
-
-                    OutlinedButton(
-                        onClick = onExportCsv,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("导出全部账单为 CSV")
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("微信通知抓包日志（最近 20 条）", fontWeight = FontWeight.Bold)
-                    if (recentLogs.isEmpty()) {
-                        Text(
-                            text = "暂未收到微信通知记录。若付款后这里仍为空，请在系统通知读取权限里将「微记账」先关闭再重新打开。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        recentLogs.forEach { log ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFFF6F7F9))
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    text = "[${log.time}] ${log.status}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WeChatGreen
-                                )
-                                Text(
-                                    text = "标题: ${log.title} | 内容: ${log.content}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("国产安卓手机防杀后台提示", fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "• 请在微信内确保开启：我 -> 设置 -> 消息通知 -> 接收新消息通知 + 通知显示消息详情。\n" +
-                            "• 在手机系统的“电池/省电管理”中，将「微记账」设为“无限制/允许后台运行”，并在最近任务中锁定，避免系统清理后停止监听。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 }
@@ -1410,7 +1078,7 @@ private fun openAccessibilitySettings(context: Context) {
     context.startActivity(intent)
 }
 
-private fun formatMoney(value: Double): String = String.format(Locale.CHINA, "%.2f", value)
+fun formatMoney(value: Double): String = String.format(Locale.CHINA, "%.2f", value)
 
 private fun formatDayHeader(dateKey: String): String {
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)

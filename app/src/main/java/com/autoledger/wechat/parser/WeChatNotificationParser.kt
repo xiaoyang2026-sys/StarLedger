@@ -72,16 +72,16 @@ object WeChatNotificationParser {
 
         val isRefund = REFUND_KEYWORDS.any { combined.contains(it) }
         val type = when {
-            isRefund -> TransactionType.INCOME
+            isRefund -> TransactionType.REFUND
             hasIncomeSignal && !combined.contains("已支付") && !combined.contains("付款成功") && !combined.contains("扣费") -> TransactionType.INCOME
             else -> TransactionType.EXPENSE
         }
 
         val merchant = extractMerchant(safeContent)
-            ?: if (type == TransactionType.INCOME) {
-                if (isRefund) "微信退款" else "微信收款"
-            } else {
-                "微信支付"
+            ?: when (type) {
+                TransactionType.REFUND -> "微信退款"
+                TransactionType.INCOME -> "微信收款"
+                else -> "微信支付"
             }
 
         val category = inferCategory(type, merchant, combined, isRefund)
@@ -137,7 +137,7 @@ object WeChatNotificationParser {
             listOf("淘宝", "天猫", "京东", "拼多多", "抖音", "小红书", "得物", "唯品会", "优衣库", "超市", "盒马", "山姆", "沃尔玛", "永辉", "胖东来", "屈臣氏", "小米", "apple").any { target.contains(it) } -> "购物消费"
             listOf("电费", "水费", "燃气", "话费", "流量", "中国移动", "中国联通", "中国电信", "宽带", "物业", "房租").any { target.contains(it) } -> "水电通讯"
             listOf("医院", "药房", "药店", "诊所", "体检", "牙科", "医保", "叮当快药").any { target.contains(it) } -> "医疗健康"
-            listOf("电影", "猫眼", "淘票票", "网易云", "qq音乐", "腾讯视频", "爱奇艺", "b站", "哔哩哔哩", "steam", "游戏", "天游", "米哈游", "网易", "ktv", "健身").any { target.contains(it) } -> "娱乐休闲"
+            listOf("电影", "猫眼", "淘票票", "网易云", "qq音乐", "腾讯视频", "爱奇艺", "b站", "哔哩哔哩", "steam", "游戏", "天游", "王者", "点券", "和平精英", "米哈游", "网易", "ktv", "健身").any { target.contains(it) } -> "娱乐休闲"
             listOf("转账", "红包", "群收款").any { target.contains(it) } -> "转账红包"
             listOf("洗衣", "理发", "快递", "顺丰", "菜鸟", "丰巢", "家政", "日用").any { target.contains(it) } -> "生活日用"
             else -> "其他"
