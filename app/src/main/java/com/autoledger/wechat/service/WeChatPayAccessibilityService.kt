@@ -39,9 +39,10 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         if (texts.isEmpty()) return
 
-        // Only inspect WeChat "支付成功" / "转账成功" result screens
+        // Inspect WeChat "支付成功" / "转账成功" / "微信支付凭证" screens
         val isPaySuccessScreen = texts.any {
-            it == "支付成功" || it == "付款成功" || it == "转账成功"
+            it == "支付成功" || it == "付款成功" || it == "转账成功" ||
+                it == "微信支付凭证" || it.contains("支付成功，对方已收款")
         }
         if (!isPaySuccessScreen) return
 
@@ -96,10 +97,19 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         if (recent != null) {
             // Enrich the notification-captured transaction with the real merchant name!
-            if (recent.merchant == "微信支付" || recent.merchant.isBlank()) {
+            val isGenericMerchant = recent.merchant == "微信支付" ||
+                recent.merchant == "订单金额" ||
+                recent.merchant.isBlank()
+            if (isGenericMerchant) {
+                val cleanedNote = if (recent.note.startsWith("已支付") || recent.note.contains("微信支付:")) {
+                    ""
+                } else {
+                    recent.note
+                }
                 val updated = recent.copy(
                     merchant = merchant,
-                    category = if (recent.category == "其他") newCategory else recent.category
+                    category = if (recent.category == "其他") newCategory else recent.category,
+                    note = cleanedNote
                 )
                 dao.update(updated)
                 LedgerNotificationHelper.showRecordedNotification(applicationContext, updated)
@@ -130,9 +140,14 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         private val IGNORE_LABELS = setOf(
             "支付成功", "付款成功", "转账成功", "完成", "确定", "返回",
-            "微信支付", "零钱", "零钱通", "银行卡", "支付方式", "收款方",
-            "付款方", "优惠", "立减", "免费领", "去看看", "立即领取",
-            "摇优惠", "支付有礼", "查看详情", "账单详情", "开发票",
+            "微信支付", "微信支付凭证", "零钱", "零钱通", "银行卡",
+            "使用零钱支付", "使用银行卡支付", "使用零钱通支付", "使用亲属卡支付",
+            "支付方式", "付款方式", "收款方", "收款商户", "付款方", "交易状态",
+            "支付成功，对方已收款", "已支付", "已付款", "当前状态", "支付时间",
+            "订单金额", "付款金额", "支付金额", "实付金额", "交易金额", "消费金额",
+            "转账金额", "原价", "商品", "交易单号", "商户单号",
+            "优惠", "立减", "免费领", "去看看", "立即领取",
+            "摇优惠", "支付有礼", "查看详情", "账单详情", "查看账单详情", "开发票",
             "更多服务", "联系商户", "元"
         )
 
@@ -142,8 +157,8 @@ class WeChatPayAccessibilityService : AccessibilityService() {
             var amount: Double? = null
             var amountIndex = -1
 
-            // Find the prominent payment amount (usually "￥15.90" or "¥" followed by "15.90")
-            for (i in texts.indices) {
+            // Find the last prominent payment amount on screen (closest to the latest card)
+            for (i in texts.indices.reversed()) {
                 val t = texts[i]
                 if ((t.startsWith("¥") || t.startsWith("￥")) && t.length > 1) {
                     val m = AMOUNT_PURE_REGEX.find(t)
@@ -165,20 +180,22 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
             if (amount == null) return null
 
-            // Merchant name on WeChat Pay result screen is almost always right before the amount
-            // or right after "支付成功" / "收款方"
             var merchant: String? = null
 
-            val payeeLabelIdx = texts.indexOfFirst { it.contains("收款方") }
-            if (payeeLabelIdx >= 0 && payeeLabelIdx + 1 < texts.size) {
-                val next = texts[payeeLabelIdx + 1]
-                if (isValidMerchantCandidate(next)) {
-                    merchant = next
+            // 1. Prefer explicit "收款方" / "收款商户" label near the amount
+            for (i in maxOf(0, amountIndex - 6)..minOf(texts.lastIndex - 1, amountIndex + 6)) {
+                if (texts[i] == "收款方" || texts[i] == "收款商户") {
+                    val next = texts[i + 1]
+                    if (isValidMerchantCandidate(next)) {
+                        merchant = next
+                        break
+                    }
                 }
             }
 
+            // 2. Otherwise search upward from the amount (skipping labels like "使用零钱支付" / "订单金额")
             if (merchant == null && amountIndex > 0) {
-                for (i in (amountIndex - 1) downTo maxOf(0, amountIndex - 4)) {
+                for (i in (amountIndex - 1) downTo maxOf(0, amountIndex - 6)) {
                     val candidate = texts[i]
                     if (isValidMerchantCandidate(candidate)) {
                         merchant = candidate
@@ -192,11 +209,13 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         }
 
         private fun isValidMerchantCandidate(text: String): Boolean {
-            if (text.length < 2 || text.length > 30) return false
+            if (text.length < 2 || text.length > 36) return false
             if (text in IGNORE_LABELS) return false
             if (text.startsWith("¥") || text.startsWith("￥")) return false
-            if (text.matches(Regex("""^[\d.,\s元]+$"""))) return false
-            if (text.contains("优惠") || text.contains("立减") || text.contains("积分") || text.contains("广告")) return false
+            if (text.startsWith("使用") && text.endsWith("支付")) return false
+            if (text.endsWith("金额") || text.endsWith("详情") || text.endsWith("状态")) return false
+            if (text.matches(Regex("""^[\d.,\s元:：\-/]+$"""))) return false
+            if (text.contains("优惠") || text.contains("立减") || text.contains("积分") || text.contains("广告") || text.contains("已收款")) return false
             return true
         }
     }

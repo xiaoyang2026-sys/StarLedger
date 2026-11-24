@@ -20,6 +20,24 @@ class WeChatNotificationParserTest {
     }
 
     @Test
+    fun parsePaySuccessScreenSkipsOrderAmountLabel() {
+        val screenTexts = listOf("支付成功", "深圳市腾讯天游科技有限公司", "订单金额", "¥1.00", "使用零钱支付", "完成")
+        val info = WeChatPayAccessibilityService.parsePaySuccessTexts(screenTexts)
+        assertNotNull(info)
+        assertEquals("深圳市腾讯天游科技有限公司", info!!.merchant)
+        assertEquals(1.00, info.amount, 0.001)
+    }
+
+    @Test
+    fun parseVoucherCardWithPayeeLabel() {
+        val screenTexts = listOf("微信支付凭证", "使用零钱支付", "¥ 0.10", "收款方", "帅哥她姐", "交易状态", "支付成功，对方已收款")
+        val info = WeChatPayAccessibilityService.parsePaySuccessTexts(screenTexts)
+        assertNotNull(info)
+        assertEquals("帅哥她姐", info!!.merchant)
+        assertEquals(0.10, info.amount, 0.001)
+    }
+
+    @Test
     fun parseStandardWeChatPayExpense() {
         val result = WeChatNotificationParser.parse(
             title = "微信支付",
