@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">微记账</string>
+    <string name="notification_listener_label">微记账 · 微信支付自动记账服务</string>
+</resources>
