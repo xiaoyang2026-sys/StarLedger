@@ -2,12 +2,22 @@ package com.autoledger.wechat
 
 import com.autoledger.wechat.data.TransactionType
 import com.autoledger.wechat.parser.WeChatNotificationParser
+import com.autoledger.wechat.service.WeChatPayAccessibilityService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WeChatNotificationParserTest {
+
+    @Test
+    fun parsePaySuccessScreenMerchantAndAmount() {
+        val screenTexts = listOf("支付成功", "瑞幸咖啡", "￥", "15.90", "完成")
+        val info = WeChatPayAccessibilityService.parsePaySuccessTexts(screenTexts)
+        assertNotNull(info)
+        assertEquals("瑞幸咖啡", info!!.merchant)
+        assertEquals(15.90, info.amount, 0.001)
+    }
 
     @Test
     fun parseStandardWeChatPayExpense() {

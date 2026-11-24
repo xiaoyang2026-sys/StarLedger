@@ -1,0 +1,203 @@
+package com.autoledger.wechat.service
+
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.autoledger.wechat.data.LedgerDatabase
+import com.autoledger.wechat.data.TransactionEntity
+import com.autoledger.wechat.data.TransactionSource
+import com.autoledger.wechat.data.TransactionType
+import com.autoledger.wechat.parser.WeChatNotificationParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
+
+class WeChatPayAccessibilityService : AccessibilityService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lastCapturedKey: String = ""
+    private var lastCapturedTime: Long = 0L
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        _isConnected.value = true
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        if (event.packageName?.toString() != WECHAT_PACKAGE) return
+
+        val root = rootInActiveWindow ?: return
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, 0)
+
+        if (texts.isEmpty()) return
+
+        // Only inspect WeChat "支付成功" / "转账成功" result screens
+        val isPaySuccessScreen = texts.any {
+            it == "支付成功" || it == "付款成功" || it == "转账成功"
+        }
+        if (!isPaySuccessScreen) return
+
+        val parsed = parsePaySuccessTexts(texts) ?: return
+        val now = System.currentTimeMillis()
+        val key = "${parsed.merchant}_${parsed.amount}"
+        if (key == lastCapturedKey && now - lastCapturedTime < 20_000L) return
+
+        lastCapturedKey = key
+        lastCapturedTime = now
+
+        serviceScope.launch {
+            mergeOrInsertMerchant(parsed.merchant, parsed.amount)
+        }
+    }
+
+    override fun onInterrupt() {
+        // No-op
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        _isConnected.value = false
+        serviceScope.cancel()
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
+        if (node == null || depth > 18 || out.size > 60) return
+        val text = node.text?.toString()?.trim()
+        if (!text.isNullOrEmpty()) {
+            out.add(text)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectTexts(child, out, depth + 1)
+        }
+    }
+
+    private suspend fun mergeOrInsertMerchant(merchant: String, amount: Double) {
+        val dao = LedgerDatabase.getInstance(applicationContext).transactionDao()
+        val now = System.currentTimeMillis()
+        val recent = dao.findRecentByAmount(
+            type = TransactionType.EXPENSE,
+            amount = amount,
+            sinceMillis = now - 30_000L
+        )
+        val newCategory = WeChatNotificationParser.inferCategory(
+            type = TransactionType.EXPENSE,
+            merchant = merchant,
+            text = merchant
+        )
+
+        if (recent != null) {
+            // Enrich the notification-captured transaction with the real merchant name!
+            if (recent.merchant == "微信支付" || recent.merchant.isBlank()) {
+                val updated = recent.copy(
+                    merchant = merchant,
+                    category = if (recent.category == "其他") newCategory else recent.category
+                )
+                dao.update(updated)
+                LedgerNotificationHelper.showRecordedNotification(applicationContext, updated)
+            }
+        } else {
+            val entity = TransactionEntity(
+                amount = amount,
+                type = TransactionType.EXPENSE,
+                category = newCategory,
+                merchant = merchant,
+                note = "",
+                source = TransactionSource.WECHAT_AUTO,
+                rawNotification = "支付成功页识别 | $merchant ¥$amount",
+                timestamp = now
+            )
+            val id = dao.insert(entity)
+            LedgerNotificationHelper.showRecordedNotification(applicationContext, entity.copy(id = id))
+        }
+    }
+
+    data class PayScreenInfo(val merchant: String, val amount: Double)
+
+    companion object {
+        const val WECHAT_PACKAGE = "com.tencent.mm"
+
+        private val _isConnected = MutableStateFlow(false)
+        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        private val IGNORE_LABELS = setOf(
+            "支付成功", "付款成功", "转账成功", "完成", "确定", "返回",
+            "微信支付", "零钱", "零钱通", "银行卡", "支付方式", "收款方",
+            "付款方", "优惠", "立减", "免费领", "去看看", "立即领取",
+            "摇优惠", "支付有礼", "查看详情", "账单详情", "开发票",
+            "更多服务", "联系商户", "元"
+        )
+
+        private val AMOUNT_PURE_REGEX = Regex("""^[¥￥]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)$""")
+
+        fun parsePaySuccessTexts(texts: List<String>): PayScreenInfo? {
+            var amount: Double? = null
+            var amountIndex = -1
+
+            // Find the prominent payment amount (usually "￥15.90" or "¥" followed by "15.90")
+            for (i in texts.indices) {
+                val t = texts[i]
+                if ((t.startsWith("¥") || t.startsWith("￥")) && t.length > 1) {
+                    val m = AMOUNT_PURE_REGEX.find(t)
+                    val v = m?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+                    if (v != null && v > 0.0) {
+                        amount = (v * 100.0).roundToLong() / 100.0
+                        amountIndex = i
+                        break
+                    }
+                } else if ((t == "¥" || t == "￥") && i + 1 < texts.size) {
+                    val v = texts[i + 1].replace(",", "").toDoubleOrNull()
+                    if (v != null && v > 0.0) {
+                        amount = (v * 100.0).roundToLong() / 100.0
+                        amountIndex = i
+                        break
+                    }
+                }
+            }
+
+            if (amount == null) return null
+
+            // Merchant name on WeChat Pay result screen is almost always right before the amount
+            // or right after "支付成功" / "收款方"
+            var merchant: String? = null
+
+            val payeeLabelIdx = texts.indexOfFirst { it.contains("收款方") }
+            if (payeeLabelIdx >= 0 && payeeLabelIdx + 1 < texts.size) {
+                val next = texts[payeeLabelIdx + 1]
+                if (isValidMerchantCandidate(next)) {
+                    merchant = next
+                }
+            }
+
+            if (merchant == null && amountIndex > 0) {
+                for (i in (amountIndex - 1) downTo maxOf(0, amountIndex - 4)) {
+                    val candidate = texts[i]
+                    if (isValidMerchantCandidate(candidate)) {
+                        merchant = candidate
+                        break
+                    }
+                }
+            }
+
+            if (merchant == null) return null
+            return PayScreenInfo(merchant = merchant, amount = amount)
+        }
+
+        private fun isValidMerchantCandidate(text: String): Boolean {
+            if (text.length < 2 || text.length > 30) return false
+            if (text in IGNORE_LABELS) return false
+            if (text.startsWith("¥") || text.startsWith("￥")) return false
+            if (text.matches(Regex("""^[\d.,\s元]+$"""))) return false
+            if (text.contains("优惠") || text.contains("立减") || text.contains("积分") || text.contains("广告")) return false
+            return true
+        }
+    }
+}

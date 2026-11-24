@@ -165,6 +165,10 @@ class WeChatNotificationListenerService : NotificationListenerService() {
                 merchant = parsed.merchant,
                 rawNotification = raw,
                 sinceMillis = now - DEDUP_WINDOW_MS
+            ) ?: dao.findRecentByAmount(
+                type = parsed.type,
+                amount = parsed.amount,
+                sinceMillis = now - DEDUP_WINDOW_MS
             )
             if (duplicate != null) return null
 

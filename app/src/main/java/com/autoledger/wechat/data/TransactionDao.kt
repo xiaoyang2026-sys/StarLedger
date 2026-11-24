@@ -40,6 +40,22 @@ interface TransactionDao {
         sinceMillis: Long
     ): TransactionEntity?
 
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE type = :type
+          AND ABS(amount - :amount) < 0.001
+          AND timestamp >= :sinceMillis
+        ORDER BY timestamp DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findRecentByAmount(
+        type: String,
+        amount: Double,
+        sinceMillis: Long
+    ): TransactionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(transaction: TransactionEntity): Long
 

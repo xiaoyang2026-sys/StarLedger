@@ -1,6 +1,7 @@
 package com.autoledger.wechat.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.autoledger.wechat.data.LedgerDatabase
@@ -14,8 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -27,6 +28,15 @@ data class MonthKey(val year: Int, val month: Int) { // month: 1..12
     fun previous(): MonthKey = if (month == 1) MonthKey(year - 1, 12) else MonthKey(year, month - 1)
     fun next(): MonthKey = if (month == 12) MonthKey(year + 1, 1) else MonthKey(year, month + 1)
     fun label(): String = "${year}年${month}月"
+
+    fun daysInMonth(): Int {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        return cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    }
 
     fun rangeMillis(): Pair<Long, Long> {
         val cal = Calendar.getInstance().apply {
@@ -52,21 +62,42 @@ data class CategoryStat(
     val count: Int
 )
 
+data class DailyExpensePoint(
+    val dayOfMonth: Int,
+    val amount: Double,
+    val count: Int
+)
+
 data class MonthlyUiState(
     val month: MonthKey,
     val transactions: List<TransactionEntity>,
+    val filteredTransactions: List<TransactionEntity>,
+    val searchQuery: String,
     val totalExpense: Double,
     val totalIncome: Double,
-    val expenseStats: List<CategoryStat>
+    val monthlyBudget: Double,
+    val remainingBudget: Double,
+    val remainingDaysInMonth: Int,
+    val expenseStats: List<CategoryStat>,
+    val dailyExpenses: List<DailyExpensePoint>
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LedgerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val dao = LedgerDatabase.getInstance(application).transactionDao()
+    private val prefs = application.getSharedPreferences("ledger_prefs", Context.MODE_PRIVATE)
 
     private val _selectedMonth = MutableStateFlow(currentMonthKey())
     val selectedMonth: StateFlow<MonthKey> = _selectedMonth.asStateFlow()
+
+    private val _monthlyBudget = MutableStateFlow(
+        prefs.getFloat(KEY_MONTHLY_BUDGET, 0f).toDouble()
+    )
+    val monthlyBudget: StateFlow<Double> = _monthlyBudget.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     private val _editingTransaction = MutableStateFlow<TransactionEntity?>(null)
     val editingTransaction: StateFlow<TransactionEntity?> = _editingTransaction.asStateFlow()
@@ -74,47 +105,113 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _isCreatingNew = MutableStateFlow(false)
     val isCreatingNew: StateFlow<Boolean> = _isCreatingNew.asStateFlow()
 
-    val monthlyState: StateFlow<MonthlyUiState> = _selectedMonth
-        .flatMapLatest { monthKey ->
-            val (start, end) = monthKey.rangeMillis()
-            dao.observeByRange(start, end).map { list ->
-                val expenseList = list.filter { it.type == TransactionType.EXPENSE }
-                val totalExpense = expenseList.sumOf { it.amount }
-                val totalIncome = list.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
+    private val monthTransactionsFlow = _selectedMonth.flatMapLatest { monthKey ->
+        val (start, end) = monthKey.rangeMillis()
+        dao.observeByRange(start, end)
+    }
 
-                val stats = expenseList
-                    .groupBy { it.category }
-                    .map { (cat, items) ->
-                        val sum = items.sumOf { it.amount }
-                        CategoryStat(
-                            category = cat,
-                            amount = sum,
-                            ratio = if (totalExpense > 0) (sum / totalExpense).toFloat() else 0f,
-                            count = items.size
-                        )
-                    }
-                    .sortedByDescending { it.amount }
+    val monthlyState: StateFlow<MonthlyUiState> = combine(
+        _selectedMonth,
+        monthTransactionsFlow,
+        _monthlyBudget,
+        _searchQuery
+    ) { monthKey, list, budget, query ->
+        val expenseList = list.filter { it.type == TransactionType.EXPENSE }
+        val totalExpense = expenseList.sumOf { it.amount }
+        val totalIncome = list.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
 
-                MonthlyUiState(
-                    month = monthKey,
-                    transactions = list,
-                    totalExpense = totalExpense,
-                    totalIncome = totalIncome,
-                    expenseStats = stats
+        val stats = expenseList
+            .groupBy { it.category }
+            .map { (cat, items) ->
+                val sum = items.sumOf { it.amount }
+                CategoryStat(
+                    category = cat,
+                    amount = sum,
+                    ratio = if (totalExpense > 0) (sum / totalExpense).toFloat() else 0f,
+                    count = items.size
                 )
             }
+            .sortedByDescending { it.amount }
+
+        val daysCount = monthKey.daysInMonth()
+        val cal = Calendar.getInstance()
+        val dayBuckets = Array(daysCount + 1) { 0.0 to 0 }
+        for (tx in expenseList) {
+            cal.timeInMillis = tx.timestamp
+            val day = cal.get(Calendar.DAY_OF_MONTH)
+            if (day in 1..daysCount) {
+                val (prevSum, prevCnt) = dayBuckets[day]
+                dayBuckets[day] = (prevSum + tx.amount) to (prevCnt + 1)
+            }
         }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = MonthlyUiState(
-                month = currentMonthKey(),
-                transactions = emptyList(),
-                totalExpense = 0.0,
-                totalIncome = 0.0,
-                expenseStats = emptyList()
+        val dailyExpenses = (1..daysCount).map { day ->
+            DailyExpensePoint(
+                dayOfMonth = day,
+                amount = dayBuckets[day].first,
+                count = dayBuckets[day].second
             )
+        }
+
+        val q = query.trim().lowercase()
+        val filtered = if (q.isEmpty()) {
+            list
+        } else {
+            list.filter { tx ->
+                tx.merchant.lowercase().contains(q) ||
+                    tx.category.lowercase().contains(q) ||
+                    tx.note.lowercase().contains(q)
+            }
+        }
+
+        val nowCal = Calendar.getInstance()
+        val isCurrentMonth = nowCal.get(Calendar.YEAR) == monthKey.year &&
+            (nowCal.get(Calendar.MONTH) + 1) == monthKey.month
+        val remainingDays = if (isCurrentMonth) {
+            (daysCount - nowCal.get(Calendar.DAY_OF_MONTH) + 1).coerceAtLeast(1)
+        } else {
+            daysCount
+        }
+
+        MonthlyUiState(
+            month = monthKey,
+            transactions = list,
+            filteredTransactions = filtered,
+            searchQuery = query,
+            totalExpense = totalExpense,
+            totalIncome = totalIncome,
+            monthlyBudget = budget,
+            remainingBudget = budget - totalExpense,
+            remainingDaysInMonth = remainingDays,
+            expenseStats = stats,
+            dailyExpenses = dailyExpenses
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = MonthlyUiState(
+            month = currentMonthKey(),
+            transactions = emptyList(),
+            filteredTransactions = emptyList(),
+            searchQuery = "",
+            totalExpense = 0.0,
+            totalIncome = 0.0,
+            monthlyBudget = _monthlyBudget.value,
+            remainingBudget = _monthlyBudget.value,
+            remainingDaysInMonth = 1,
+            expenseStats = emptyList(),
+            dailyExpenses = emptyList()
+        )
+    )
+
+    fun setMonthlyBudget(amount: Double) {
+        val safe = amount.coerceAtLeast(0.0)
+        prefs.edit().putFloat(KEY_MONTHLY_BUDGET, safe.toFloat()).apply()
+        _monthlyBudget.value = safe
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
 
     fun previousMonth() {
         _selectedMonth.value = _selectedMonth.value.previous()
@@ -219,7 +316,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val all = dao.getAllOnce()
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
         val sb = StringBuilder()
-        sb.append('\uFEFF') // UTF-8 BOM for Excel compatibility
+        sb.append('\uFEFF')
         sb.appendLine("时间,类型,分类,商户,金额,来源,备注")
         for (tx in all) {
             val timeStr = df.format(Date(tx.timestamp))
@@ -242,5 +339,9 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private fun currentMonthKey(): MonthKey {
         val cal = Calendar.getInstance()
         return MonthKey(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+    }
+
+    companion object {
+        private const val KEY_MONTHLY_BUDGET = "monthly_budget"
     }
 }
