@@ -4,12 +4,24 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      device_tests:
+        description: 'Run isolated Android device tests instead of publishing a debug build'
+        type: boolean
+        default: false
+      upgrade_to:
+        description: 'Optional published version to install over 3.0.0, e.g. 3.1.0'
+        required: false
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    if: ${{ !inputs.device_tests }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
 
     steps:
@@ -27,7 +39,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run unit tests (WeChat parser)
+      - name: Run ledger and notification unit tests
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
@@ -54,3 +66,46 @@ jobs:
               --title "微记账 最新版 (Latest)" \
               --notes "在手机 GitHub App 中直接点击下方的 WeChatAutoLedger.apk 即可下载安装。"
           fi
+
+  android-check:
+    if: github.event_name == 'workflow_dispatch' && inputs.device_tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Fetch signed APKs for the optional upgrade check
+        if: inputs.upgrade_to != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_VERSION: ${{ inputs.upgrade_to }}
+        run: |
+          set -euo pipefail
+          [[ "$NEXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir -p "$RUNNER_TEMP/ledger-apks"
+          for version in 3.0.0 "$NEXT_VERSION"; do
+            gh release download "v$version" --pattern "*.apk" --dir "$RUNNER_TEMP/ledger-apks"
+          done
+      - name: Unit tests and debug device test APKs
+        run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --max-workers=2 --stacktrace
+      - name: Verify on a disposable Android 15 emulator
+        env:
+          NEXT_VERSION: ${{ inputs.upgrade_to }}
+        run: bash tests/android-device.sh
+      - name: Collect isolated test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-verification
+          retention-days: 7
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            device-results/
