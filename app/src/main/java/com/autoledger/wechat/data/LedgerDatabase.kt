@@ -13,9 +13,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LedgerBookEntity::class,
         MerchantRuleEntity::class,
         CategoryBudgetEntity::class,
-        SubscriptionEntity::class
+        SubscriptionEntity::class,
+        CustomCategory::class,
+        AccountEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -24,6 +26,8 @@ abstract class LedgerDatabase : RoomDatabase() {
     abstract fun merchantRuleDao(): MerchantRuleDao
     abstract fun categoryBudgetDao(): CategoryBudgetDao
     abstract fun subscriptionDao(): SubscriptionDao
+    abstract fun accountDao(): AccountDao
+    abstract fun categoryDao(): CategoryDao
 
     companion object {
         @Volatile
@@ -88,12 +92,12 @@ abstract class LedgerDatabase : RoomDatabase() {
                     LedgerDatabase::class.java,
                     "wechat_auto_ledger.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, Migration2To3(context.applicationContext))
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)
                             db.execSQL(
-                                "INSERT OR IGNORE INTO ledger_books (id, name, monthlyBudget, createdAt) VALUES (1, '默认账本', 0.0, ${System.currentTimeMillis()})"
+                                "INSERT OR IGNORE INTO ledger_books (id, name, budgetFen, createdAt, uid) VALUES (1, '默认账本', 0, ${System.currentTimeMillis()}, lower(hex(randomblob(16))))"
                             )
                         }
                     })

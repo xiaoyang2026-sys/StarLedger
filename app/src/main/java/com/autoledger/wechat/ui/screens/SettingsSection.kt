@@ -1,692 +1,464 @@
 package com.autoledger.wechat.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.autoledger.wechat.data.LedgerBookEntity
-import com.autoledger.wechat.data.MerchantRuleEntity
-import com.autoledger.wechat.data.SubscriptionEntity
-import com.autoledger.wechat.data.ThemeMode
+import androidx.compose.ui.unit.sp
+import com.autoledger.wechat.data.*
+import com.autoledger.wechat.ui.*
+import com.autoledger.wechat.ui.theme.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.autoledger.wechat.ui.components.*
+import java.time.LocalDate
+import java.time.YearMonth
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.autoledger.wechat.parser.PaymentParser
 import com.autoledger.wechat.parser.WeChatNotificationParser
-import com.autoledger.wechat.service.NotificationLogEntry
-import com.autoledger.wechat.ui.SubscriptionUiItem
-import com.autoledger.wechat.ui.theme.ExpenseRed
+import com.autoledger.wechat.service.WeChatNotificationListenerService
+import com.autoledger.wechat.service.WeChatPayAccessibilityService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class)
+internal fun listenerAccess(context: Context) =
+    context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+
+private fun canNotify(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+        context, Manifest.permission.POST_NOTIFICATIONS
+    ) != PackageManager.PERMISSION_GRANTED) return false
+    return NotificationManagerCompat.from(context).areNotificationsEnabled()
+}
+
 @Composable
-fun SettingsTab(
-    listenerEnabled: Boolean,
-    serviceConnected: Boolean,
-    accessibilityConnected: Boolean,
-    postNotifGranted: Boolean,
-    themeMode: String,
-    biometricLockEnabled: Boolean,
-    ledgers: List<LedgerBookEntity>,
-    activeLedgerId: Long,
-    expenseCategories: List<String>,
-    subscriptions: List<SubscriptionUiItem>,
-    merchantRules: List<MerchantRuleEntity>,
-    recentLogs: List<NotificationLogEntry>,
-    onOpenListenerSettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onRebindService: () -> Unit,
-    onRequestPostNotif: () -> Unit,
-    onThemeModeChange: (String) -> Unit,
-    onBiometricLockChange: (Boolean) -> Unit,
-    onCreateLedger: (name: String, budget: Double) -> Unit,
-    onDeleteLedger: (LedgerBookEntity) -> Unit,
-    onAddCategory: (name: String) -> Unit,
-    onRemoveCategory: (name: String) -> Unit,
-    onAddSubscription: (name: String, amount: Double, day: Int, category: String) -> Unit,
-    onDeleteSubscription: (SubscriptionEntity) -> Unit,
-    onRecordSubscriptionNow: (SubscriptionEntity) -> Unit,
-    onDeleteMerchantRule: (MerchantRuleEntity) -> Unit,
-    onSimulatePayment: () -> Unit,
-    onExportCsv: () -> Unit,
-    onExportJson: () -> Unit,
-    onImportJson: () -> Unit
+internal fun SettingsTab(
+    vm: LedgerViewModel, report: MonthReport, pending: Int, access: Boolean,
+    connected: Boolean, page: (Page) -> Unit, lock: (Boolean) -> Unit
 ) {
-    var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var showAddSubDialog by remember { mutableStateOf(false) }
-    var showCreateLedgerDialog by remember { mutableStateOf(false) }
-
+    val status = when {
+        !vm.automation -> "已暂停"
+        !access -> "待授权"
+        !connected -> "待连接"
+        vm.sources.isEmpty() -> "未选来源"
+        else -> "使用中"
+    }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text(
-                text = "设置与管理",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("我的", fontSize = 25.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Caption("微记账 3.0")
+            }
         }
-
-        // 1. Core Permissions
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("自动记账权限", fontWeight = FontWeight.Bold)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("1. 通知读取权限（核心）", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = when {
-                                    listenerEnabled && serviceConnected -> "已开启且服务已实时连接"
-                                    listenerEnabled -> "权限已开启，但服务未连接（点重连或关开一次开关）"
-                                    else -> "未开启，无法自动读取微信支付通知"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = onOpenListenerSettings) {
-                            Text(if (listenerEnabled) "去查看" else "去开启")
-                        }
-                    }
-
-                    if (listenerEnabled && !serviceConnected) {
-                        OutlinedButton(onClick = onRebindService, modifier = Modifier.fillMaxWidth()) {
-                            Text("手动重新绑定监听服务")
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("2. 识别“付给了谁”（无障碍）", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = if (accessibilityConnected) {
-                                    "已开启：微信支付时自动抓取真实商户名"
-                                } else {
-                                    "推荐开启：自动抓出微信支付的真实商户/商品名"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = onOpenAccessibilitySettings) {
-                            Text(if (accessibilityConnected) "已开启" else "去开启")
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("3. 记账提醒通知权限", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = if (postNotifGranted) "已开启，入账后弹轻提示可点改" else "开启后入账可弹通知快速改分类",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(onClick = onRequestPostNotif, enabled = !postNotifGranted) {
-                            Icon(Icons.Rounded.NotificationsActive, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (postNotifGranted) "已授权" else "授权")
-                        }
-                    }
-                }
+            Panel {
+                MenuLine("自动记账", Icons.Rounded.Bolt, "微信、支付宝和自选支付应用", value = status) { page(Page.AUTOMATION) }
+                MenuLine("待确认交易", Icons.Rounded.FactCheck, value = if (pending > 0) "$pending 笔" else null,
+                    tint = colors.tertiary) { page(Page.INBOX) }
+                MenuLine("导入与备份", Icons.Rounded.FolderOpen, "导入账单、恢复备份、导出 CSV", tint = colors.secondary) { page(Page.BACKUP) }
             }
         }
-
-        // 2. Appearance & Privacy Lock
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("外观与隐私安全", fontWeight = FontWeight.Bold)
-
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = themeMode == ThemeMode.SYSTEM,
-                            onClick = { onThemeModeChange(ThemeMode.SYSTEM) },
-                            shape = SegmentedButtonDefaults.itemShape(0, 3)
-                        ) { Text("跟随系统") }
-                        SegmentedButton(
-                            selected = themeMode == ThemeMode.LIGHT,
-                            onClick = { onThemeModeChange(ThemeMode.LIGHT) },
-                            shape = SegmentedButtonDefaults.itemShape(1, 3)
-                        ) { Text("浅色") }
-                        SegmentedButton(
-                            selected = themeMode == ThemeMode.DARK,
-                            onClick = { onThemeModeChange(ThemeMode.DARK) },
-                            shape = SegmentedButtonDefaults.itemShape(2, 3)
-                        ) { Text("深色") }
-                    }
-
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("指纹 / 面容隐私锁", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "打开微记账时需验证指纹、面容或锁屏密码",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = biometricLockEnabled,
-                            onCheckedChange = onBiometricLockChange
-                        )
-                    }
-                }
+            Panel {
+                MenuLine("账本管理", Icons.Rounded.MenuBook, value = report.book.name.take(10)) { page(Page.BOOKS) }
+                MenuLine("预算管理", Icons.Rounded.PieChart, tint = colors.secondary) { page(Page.BUDGET) }
+                MenuLine("周期账单", Icons.Rounded.EventRepeat, tint = colors.tertiary) { page(Page.SUBSCRIPTIONS) }
+                MenuLine("分类管理", Icons.Rounded.Category) { page(Page.CATEGORIES) }
+                MenuLine("商户记忆", Icons.Rounded.AutoAwesome, tint = colors.secondary) { page(Page.RULES) }
             }
         }
-
-        // 3. Multi-Ledger Management
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("多账本管理", fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { showCreateLedgerDialog = true }) {
-                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
-                            Text("新建账本")
-                        }
-                    }
-                    ledgers.forEach { book ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (book.id == activeLedgerId) "${book.name}（当前使用）" else book.name,
-                                fontWeight = if (book.id == activeLedgerId) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (book.id == activeLedgerId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                            if (book.id != 1L) {
-                                IconButton(onClick = { onDeleteLedger(book) }) {
-                                    Icon(Icons.Rounded.Delete, "删除账本", tint = ExpenseRed)
-                                }
-                            }
-                        }
-                    }
+            Panel {
+                TitleRow("外观与隐私")
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    mapOf(ThemeMode.SYSTEM to "跟随系统", ThemeMode.LIGHT to "浅色", ThemeMode.DARK to "深色")
+                        .forEach { (id, name) -> Option(name, vm.themeMode == id) { vm.changeTheme(id) } }
                 }
+                Spacer(Modifier.height(12.dp))
+                ToggleLine("隐私锁", "回到应用时验证系统身份", vm.privacyLock, lock)
+                ToggleLine("隐藏金额", "遮住总览、明细、通知和桌面组件的金额", vm.hidden) { vm.toggleHidden() }
             }
         }
-
-        // 4. Custom Categories
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("自定义支出分类", fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { showAddCategoryDialog = true }) {
-                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
-                            Text("新增分类")
-                        }
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        expenseCategories.forEach { cat ->
-                            val isBuiltIn = cat in WeChatNotificationParser.EXPENSE_CATEGORIES
-                            InputChip(
-                                selected = false,
-                                onClick = { if (!isBuiltIn) onRemoveCategory(cat) },
-                                label = { Text(cat) },
-                                trailingIcon = if (!isBuiltIn) {
-                                    { Icon(Icons.Rounded.Close, "删除", modifier = Modifier.size(14.dp)) }
-                                } else null
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Subscription / Auto-Renewal Manager
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("自动续费 / 订阅管家", fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { showAddSubDialog = true }) {
-                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
-                            Text("添加订阅")
-                        }
-                    }
-                    if (subscriptions.isEmpty()) {
-                        Text(
-                            text = "可添加话费、房租、视频/音乐会员等每月固定扣费，到期前 2 天会在首页提醒。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        subscriptions.forEach { item ->
-                            val sub = item.entity
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${sub.name} · ¥${formatMoney(sub.amount)}", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        text = "每月${sub.billingDay}日扣费 · 距下次还有 ${item.daysUntilDue} 天 (${sub.category})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (item.daysUntilDue <= 2) ExpenseRed else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                TextButton(onClick = { onRecordSubscriptionNow(sub) }) {
-                                    Text("记一笔")
-                                }
-                                IconButton(onClick = { onDeleteSubscription(sub) }) {
-                                    Icon(Icons.Rounded.Delete, "删除", tint = ExpenseRed, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Learned Merchant Rules
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("商户记忆规则（已学习 ${merchantRules.size} 条）", fontWeight = FontWeight.Bold)
-                    if (merchantRules.isEmpty()) {
-                        Text(
-                            text = "当你修改任意账单的分类时，App 会自动记住该商户的分类习惯，下次付款直接归类。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        merchantRules.take(15).forEach { rule ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${rule.merchant}  →  ${rule.category}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { onDeleteMerchantRule(rule) }) {
-                                    Icon(Icons.Rounded.Close, "删除规则", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. Backup, Restore & Tools
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("数据备份与测试工具", fontWeight = FontWeight.Bold)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(onClick = onExportJson, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("JSON 备份")
-                        }
-                        OutlinedButton(onClick = onImportJson, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.Upload, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("恢复备份")
-                        }
-                    }
-
-                    OutlinedButton(onClick = onExportCsv, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.Download, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("导出全部账单为 Excel CSV")
-                    }
-
-                    OutlinedButton(onClick = onSimulatePayment, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.PlayArrow, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("模拟一条微信付款通知（测试）")
-                    }
-                }
-            }
-        }
-
-        // 8. Debug Logs
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("微信通知与无障碍抓包日志（最近 20 条）", fontWeight = FontWeight.Bold)
-                    if (recentLogs.isEmpty()) {
-                        Text(
-                            text = "暂未收到记录。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        recentLogs.forEach { log ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    text = "[${log.time}] ${log.status}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "标题: ${log.title} | 内容: ${log.content}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showAddCategoryDialog) {
-        var catName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddCategoryDialog = false },
-            title = { Text("新增自定义支出分类") },
-            text = {
-                OutlinedTextField(
-                    value = catName,
-                    onValueChange = { catName = it },
-                    label = { Text("分类名称") },
-                    placeholder = { Text("例如：游戏充值、奶茶、宠物") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (catName.isNotBlank()) onAddCategory(catName)
-                    showAddCategoryDialog = false
-                }) { Text("添加") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddCategoryDialog = false }) { Text("取消") }
-            }
-        )
-    }
-
-    if (showCreateLedgerDialog) {
-        CreateLedgerDialog(
-            onDismiss = { showCreateLedgerDialog = false },
-            onCreate = { name, budget ->
-                onCreateLedger(name, budget)
-                showCreateLedgerDialog = false
-            }
-        )
-    }
-
-    if (showAddSubDialog) {
-        AddSubscriptionDialog(
-            categories = expenseCategories,
-            onDismiss = { showAddSubDialog = false },
-            onSave = { name, amount, day, cat ->
-                onAddSubscription(name, amount, day, cat)
-                showAddSubDialog = false
-            }
-        )
     }
 }
 
 @Composable
-fun CreateLedgerDialog(
-    onDismiss: () -> Unit,
-    onCreate: (name: String, budget: Double) -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var budgetText by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("新建独立账本") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("账本名称") },
-                    placeholder = { Text("例如：云南旅游、装修专项") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = budgetText,
-                    onValueChange = { if (it.isEmpty() || it.matches(Regex("""^\d*\.?\d{0,2}$"""))) budgetText = it },
-                    label = { Text("月度预算（可选）") },
-                    prefix = { Text("¥ ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                if (name.isNotBlank()) {
-                    onCreate(name, budgetText.toDoubleOrNull() ?: 0.0)
-                }
-            }) { Text("创建") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+private fun ToggleLine(title: String, message: String?, active: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (message != null) Caption(message)
         }
-    )
+        Switch(active, onChange)
+    }
 }
 
 @Composable
-private fun AddSubscriptionDialog(
-    categories: List<String>,
-    onDismiss: () -> Unit,
-    onSave: (name: String, amount: Double, billingDay: Int, category: String) -> Unit
+internal fun DetailPage(
+    page: Page, vm: LedgerViewModel, report: MonthReport, accounts: List<AccountBalance>,
+    subscriptions: List<UpcomingBill>, custom: List<CustomCategory>, waiting: List<TransactionEntity>,
+    books: List<LedgerBookEntity>, files: (LedgerFile) -> Unit, onBack: () -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var dayText by remember { mutableStateOf("1") }
-    var selectedCategory by remember { mutableStateOf(categories.firstOrNull { it == "水电通讯" } ?: categories.firstOrNull() ?: "其他") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("添加自动续费 / 周期账单") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("项目名称") },
-                    placeholder = { Text("例如：腾讯视频会员、房租、话费") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { if (it.isEmpty() || it.matches(Regex("""^\d*\.?\d{0,2}$"""))) amountText = it },
-                    label = { Text("每月金额 (元)") },
-                    prefix = { Text("¥ ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = dayText,
-                    onValueChange = { if (it.isEmpty() || it.matches(Regex("""^\d{1,2}$"""))) dayText = it },
-                    label = { Text("每月扣费日 (1~31)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = "分类：$selectedCategory",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    BackHeader(page.title, onBack)
+    when (page) {
+        Page.AUTOMATION -> AutomationPage(vm)
+        Page.BOOKS -> BooksPage(vm, report, books)
+        Page.CATEGORIES -> CategoriesPage(vm, custom)
+        Page.RULES -> RulesPage(vm, report)
+        Page.SUBSCRIPTIONS -> SubscriptionsPage(vm, subscriptions, custom, accounts, report.book.id)
+        Page.BUDGET -> BudgetPage(vm, report, custom)
+        Page.BACKUP -> BackupPage(vm, report, files)
+        Page.INBOX -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Caption(if (waiting.isEmpty()) "暂时没有待确认的资金变动。" else
+                    "这 ${waiting.size} 笔尚未计入收支。核对商户和金额后可入账，已记录的可忽略。")
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val amt = amountText.toDoubleOrNull() ?: 0.0
-                val day = (dayText.toIntOrNull() ?: 1).coerceIn(1, 31)
-                if (name.isNotBlank() && amt > 0.0) {
-                    onSave(name, amt, day, selectedCategory)
+            items(waiting, key = { it.id }) { row ->
+                Surface(shape = RoundedCornerShape(18.dp), color = colors.surface) {
+                    Column {
+                        Text("${row.timestamp.localDate()} · ${TransactionSource.labels[row.source]}",
+                            Modifier.padding(start = 15.dp, top = 12.dp), color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        EntryRow(row, accounts) { vm.edit(row) }
+                    }
                 }
-            }) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            }
         }
-    )
+    }
+}
+
+@Composable
+private fun AutomationPage(vm: LedgerViewModel) {
+    val context = LocalContext.current
+    val connected by WeChatNotificationListenerService.isConnected.collectAsStateWithLifecycle()
+    val screen by WeChatPayAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val logs by WeChatNotificationListenerService.recentLogs.collectAsStateWithLifecycle()
+    var access by remember { mutableStateOf(listenerAccess(context)) }
+    var notify by remember { mutableStateOf(canNotify(context)) }
+    var showSources by remember { mutableStateOf(false) }
+    val postPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notify = it }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        access = listenerAccess(context)
+        notify = canNotify(context)
+    }
+    fun settings(action: String) {
+        try {
+            val intent = Intent(action)
+            if (action == Settings.ACTION_APP_NOTIFICATION_SETTINGS) intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            vm.show("请在手机系统设置里查看对应权限")
+        }
+    }
+    val wechat = WeChatNotificationListenerService.WECHAT_PACKAGE
+    val alipay = PaymentParser.ALIPAY
+    val extra = vm.sources - setOf(wechat, alipay)
+    LazyColumn(
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Panel {
+                ToggleLine("自动记录收支", "仅处理你选中的来源，记入当前账本。", vm.automation, vm::toggleAutomation)
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
+                MenuLine("通知读取权限", Icons.Rounded.NotificationsActive,
+                    if (!access) "系统授权后才能读取支付通知" else if (connected) "监听服务已连接" else "等待系统连接",
+                    if (access) "查看" else "去开启") { settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
+                if (access && !connected) {
+                    TextButton({ WeChatNotificationListenerService.triggerRebind(context); vm.show("已申请重新连接") }) {
+                        Text("重新连接")
+                    }
+                }
+                MenuLine("记账提醒", Icons.Rounded.NotificationsNone, "点按提醒可直接核对本笔账单",
+                    if (notify) "已允许" else "授权", colors.secondary) {
+                    if (Build.VERSION.SDK_INT >= 33 && !notify &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        postPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else settings(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                }
+            }
+        }
+        item {
+            Panel {
+                TitleRow("支付来源")
+                ToggleLine("微信支付", "付款、收款、扣费和已到账退款", wechat in vm.sources) { vm.source(wechat, it) }
+                ToggleLine("支付宝", "按通知中的付款、到账和退款信息识别", alipay in vm.sources) { vm.source(alipay, it) }
+                MenuLine("银行及其他支付应用", Icons.Rounded.AccountBalance,
+                    "识别后先放入待确认，避免重复记账", "已选 ${extra.size}") { showSources = true }
+                if (wechat in vm.sources) {
+                    MenuLine("辅助识别微信商户", Icons.Rounded.Visibility, "可选。读取微信支付页面来补全收款方",
+                        if (screen) "已连接" else "去设置", colors.secondary) {
+                        settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Caption("付款应用需要显示通知详情。被系统隐藏或缺少交易金额的通知可能无法识别，可从账单文件补录。")
+            }
+        }
+        item {
+            Panel {
+                TitleRow("识别测试")
+                Caption("示例会打开编辑页，保存后才会计入账本。")
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(vm::previewExample, Modifier.fillMaxWidth()) { Text("模拟微信付款") }
+                TitleRow("最近的处理结果", if (logs.isNotEmpty()) "清空" else null) {
+                    WeChatNotificationListenerService.clearLogs()
+                }
+                if (logs.isEmpty()) Caption("还没有处理记录")
+                logs.forEach { Caption("${it.time}    ${it.status}", Modifier.padding(vertical = 3.dp)) }
+            }
+        }
+    }
+    if (showSources) {
+        val options by produceState<Map<String, String>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                val manager = context.packageManager
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val paymentName = Regex("银行|信用卡|钱包|支付|银联|云闪付|金融|掌上生活|数字人民币|bank|wallet|pay", RegexOption.IGNORE_CASE)
+                @Suppress("DEPRECATION")
+                manager.queryIntentActivities(intent, 0)
+                    .associate { it.activityInfo.packageName to it.loadLabel(manager).toString() }
+                    .filter { (pkg, label) -> pkg !in setOf(wechat, alipay, context.packageName) &&
+                        (paymentName.containsMatchIn(label) || pkg in extra) }
+            }
+        }
+        Sheet("选择支付应用", { showSources = false }) {
+            Caption("仅选择你信任的支付或银行客户端。选中的通知由本机识别。")
+            val labels = options
+            if (labels == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else {
+                val available = (extra + labels.keys).sortedBy { labels[it] ?: it }
+                if (available.isEmpty()) Caption("这台设备上未找到其他银行或支付应用。")
+                available.forEach { pkg ->
+                    ToggleLine(labels[pkg] ?: pkg, pkg, pkg in extra) { vm.source(pkg, it) }
+                }
+            }
+            Button({ showSources = false }, Modifier.fillMaxWidth()) { Text("完成") }
+        }
+    }
+}
+
+@Composable
+private fun BooksPage(vm: LedgerViewModel, report: MonthReport, books: List<LedgerBookEntity>) {
+    var create by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<LedgerBookEntity?>(null) }
+    var deleting by remember { mutableStateOf<LedgerBookEntity?>(null) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Caption("自动记账和桌面组件使用当前账本。每个账本独立计算收支、账户与预算。")
+        }
+        items(books, key = { it.id }) { book ->
+            Panel {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable { vm.selectBook(book.id) }.padding(vertical = 5.dp)) {
+                        Text(book.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Caption(if (book.id == report.book.id) "正在使用" else "点按切换", color = colors.primary)
+                    }
+                    ActionIcon(Icons.Rounded.Edit, "编辑账本") { editing = book }
+                    if (book.id != 1L) ActionIcon(Icons.Rounded.DeleteOutline, "删除账本", tint = colors.error) { deleting = book }
+                }
+            }
+        }
+        item { Button({ create = true }, Modifier.fillMaxWidth()) { Text("新建账本") } }
+    }
+    if (create || editing != null) BookDialog(editing, vm) { editing = null; create = false }
+    deleting?.let { book ->
+        Confirm("删除「${book.name}」？", "该账本内的全部流水、账户、预算、订阅和商户记忆都会永久删除。", "删除账本",
+            { deleting = null }, true) {
+            vm.deleteBook(book)
+            deleting = null
+        }
+    }
+}
+
+@Composable
+internal fun BookDialog(book: LedgerBookEntity?, vm: LedgerViewModel, close: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(book?.name.orEmpty()) }
+    var budget by rememberSaveable { mutableStateOf(book?.budgetFen?.takeIf { it > 0 }?.let(Money::plain).orEmpty()) }
+    val amount = if (budget.isBlank()) 0L else Money.parse(budget)
+    val exists = vm.ledgers.value.any { it.id != book?.id && it.name == name.trim() }
+    InputDialog(if (book == null) "新建账本" else "编辑账本", name.isNotBlank() && amount != null && !exists, close, {
+        vm.saveBook(book, name, amount!!)
+        close()
+    }) {
+        Field(name, "账本名称", max = 24) { name = it }
+        if (exists) Caption("名称已被使用", color = colors.error)
+        Field(budget, "每月预算（可选）", numeric = true, max = 24) { budget = it }
+        if (amount == null) Caption("请输入有效金额", color = colors.error)
+    }
+}
+
+@Composable
+private fun RulesPage(vm: LedgerViewModel, report: MonthReport) {
+    val rules by vm.rules.collectAsStateWithLifecycle()
+    var deleting by remember { mutableStateOf<MerchantRuleEntity?>(null) }
+    val list = rules.filter { it.ledgerId == report.book.id }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Caption("在「${report.book.name}」编辑账单时勾选记住分类，下一次自动匹配同名商户。收入与支出分别记忆。")
+            if (list.isEmpty()) Text("还没有商户记忆", Modifier.padding(top = 24.dp), fontWeight = FontWeight.SemiBold)
+        }
+        items(list) { rule ->
+            Panel {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(rule.merchant, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Caption("${TransactionType.labels[rule.direction]} · ${rule.category}")
+                    }
+                    ActionIcon(Icons.Rounded.DeleteOutline, "忘记分类", tint = colors.error) { deleting = rule }
+                }
+            }
+        }
+    }
+    deleting?.let { rule ->
+        Confirm("忘记这个分类？", "「${rule.merchant}」以后的交易将重新识别分类。", "忘记", { deleting = null }) {
+            vm.forget(rule)
+            deleting = null
+        }
+    }
+}
+
+@Composable
+private fun CategoriesPage(vm: LedgerViewModel, custom: List<CustomCategory>) {
+    var income by rememberSaveable { mutableStateOf(false) }
+    var create by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf<CustomCategory?>(null) }
+    val direction = if (income) TransactionType.INCOME else TransactionType.EXPENSE
+    val names = categories(direction, custom)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Option("支出", !income) { income = false }
+                Option("收入", income) { income = true }
+                Spacer(Modifier.weight(1f))
+                TextButton({ create = true }) { Text("新增分类") }
+            }
+        }
+        items(names, key = { it }) { name ->
+            val category = custom.find { it.direction == direction && it.name == name }
+            val icon = badge(name)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.surface)
+                .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundIcon(icon.icon, icon.tint, Modifier.size(36.dp))
+                Text(name, Modifier.weight(1f).padding(horizontal = 12.dp), fontSize = 15.sp)
+                if (category != null) ActionIcon(Icons.Rounded.DeleteOutline, "移除分类") { delete = category }
+            }
+        }
+    }
+    if (create) {
+        var name by rememberSaveable { mutableStateOf("") }
+        InputDialog("新增${TransactionType.labels[direction]}分类", name.isNotBlank() && name.trim() !in names, { create = false }, {
+            vm.addCategory(direction, name)
+            create = false
+        }) {
+            Field(name, "分类名称", max = 16) { name = it }
+            if (name.trim() in names) Caption("分类已存在", color = colors.error)
+        }
+    }
+    delete?.let { cat ->
+        Confirm("移除「${cat.name}」？", "从新建账单的选项中移除，历史记录仍会保留。", "移除", { delete = null }) {
+            vm.removeCategory(cat)
+            delete = null
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionsPage(
+    vm: LedgerViewModel, bills: List<UpcomingBill>, custom: List<CustomCategory>,
+    accounts: List<AccountBalance>, ledgerId: Long
+) {
+    var editing by remember { mutableStateOf<SubscriptionEntity?>(null) }
+    var deleting by remember { mutableStateOf<SubscriptionEntity?>(null) }
+    var recording by remember { mutableStateOf<SubscriptionEntity?>(null) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            TitleRow("每月 ${cash(bills.filter { it.subscription.enabled }.sumOf { it.subscription.amountFen })}", "新增") {
+                editing = SubscriptionEntity(ledgerId = ledgerId, amountFen = 0, name = "", billingDay = LocalDate.now().dayOfMonth)
+            }
+            Caption("到期前两天在首页提醒。实际支付后再记账，同一项目每月可从这里记一次。")
+        }
+        items(bills, key = { it.subscription.id }) { item ->
+            val bill = item.subscription
+            Panel {
+                ToggleLine(bill.name, "每月 ${bill.billingDay} 日 · ${cash(bill.amountFen)}", bill.enabled) {
+                    vm.saveBill(bill.copy(enabled = it))
+                }
+                if (bill.enabled) Caption("下次 ${item.due.monthValue} 月 ${item.due.dayOfMonth} 日 · ${accountName(bill.accountId, accounts)}")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ActionIcon(Icons.Rounded.Edit, "编辑周期账单") { editing = bill }
+                    ActionIcon(Icons.Rounded.DeleteOutline, "删除周期账单", tint = colors.error) { deleting = bill }
+                    Spacer(Modifier.weight(1f))
+                    TextButton({ recording = bill }, enabled = bill.enabled && !item.recordedThisMonth) {
+                        Text(if (item.recordedThisMonth) "本月已记" else "记入本月")
+                    }
+                }
+            }
+        }
+    }
+    editing?.let { item ->
+        var name by rememberSaveable { mutableStateOf(item.name) }
+        var cost by rememberSaveable { mutableStateOf(if (item.amountFen > 0) Money.plain(item.amountFen) else "") }
+        var day by rememberSaveable { mutableStateOf(item.billingDay.toString()) }
+        var category by rememberSaveable { mutableStateOf(item.category) }
+        var account by rememberSaveable { mutableStateOf(item.accountId) }
+        val amount = Money.parse(cost)
+        val number = day.toIntOrNull() ?: 0
+        InputDialog(if (item.id == 0L) "添加周期账单" else "编辑周期账单",
+            (amount ?: 0) > 0 && number in 1..31 && name.isNotBlank(), { editing = null }, {
+                vm.saveBill(item.copy(name = name.trim(), amountFen = amount!!, billingDay = number, category = category, accountId = account))
+                editing = null
+            }) {
+            Field(name, "项目名称", max = 40) { name = it }
+            Field(cost, "每月金额（元）", numeric = true, max = 24) { cost = it }
+            Field(day, "扣费日（1–31）", numeric = true, max = 2) { day = it }
+            Caption("当月没有对应日期时，按月末计算。")
+            Picker("分类", category, categories(TransactionType.EXPENSE, custom).associateWith { it }) { category = it }
+            Picker("付款账户", account, accounts.associate { it.account.key to it.account.name }) { account = it }
+        }
+    }
+    deleting?.let { item ->
+        Confirm("删除周期账单？", "将停止「${item.name}」的后续提醒。", "删除", { deleting = null }, true) {
+            vm.deleteBill(item)
+            deleting = null
+        }
+    }
+    recording?.let { item ->
+        Confirm("记入本月？", "请核对 ${item.name} ${cash(item.amountFen)} 是否已自动入账，避免再记一次。", "确认记账", { recording = null }) {
+            vm.recordBill(item)
+            recording = null
+        }
+    }
 }

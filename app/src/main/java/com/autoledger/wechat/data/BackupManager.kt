@@ -1,193 +1,145 @@
 package com.autoledger.wechat.data
 
-import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
+import androidx.room.withTransaction
+import java.io.Writer
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+data class RestorePlan(
+    val archive: Archive,
+    val targets: Map<Long, LedgerBookEntity?>,
+    val adoptDefault: Boolean,
+    val newRows: List<TransactionEntity>
+) {
+    val skipped get() = archive.transactions.size - newRows.size
+}
 
 object BackupManager {
+    private suspend fun snapshot(db: LedgerDatabase) = Archive(
+        db.ledgerBookDao().getAllOnce(), db.transactionDao().getAllOnce(),
+        db.merchantRuleDao().getAllOnce(), db.categoryBudgetDao().getAllOnce(),
+        db.subscriptionDao().getAllOnce(), db.categoryDao().getAllOnce(), db.accountDao().getAllOnce()
+    )
 
-    suspend fun exportJson(context: Context): String {
-        val db = LedgerDatabase.getInstance(context)
-        val root = JSONObject()
-        root.put("version", 2)
-        root.put("exportedAt", System.currentTimeMillis())
+    suspend fun exportJson(db: LedgerDatabase): String =
+        BackupCodec.encode(db.withTransaction { snapshot(db) })
 
-        val booksArr = JSONArray()
-        db.ledgerBookDao().getAllOnce().forEach { b ->
-            booksArr.put(
-                JSONObject().apply {
-                    put("id", b.id)
-                    put("name", b.name)
-                    put("monthlyBudget", b.monthlyBudget)
-                    put("createdAt", b.createdAt)
+    suspend fun preview(db: LedgerDatabase, file: Archive): RestorePlan =
+        plan(db.withTransaction { snapshot(db) }, file)
+
+    /** Numeric primary keys are local to one installation. Never REPLACE a row by its file ID. */
+    fun plan(local: Archive, file: Archive): RestorePlan {
+        val initial = local.books.singleOrNull()
+        val emptyDefault = initial?.id == 1L && initial.name == "默认账本" && initial.budgetFen == 0L &&
+            local.transactions.isEmpty() && local.budgets.isEmpty() && local.rules.isEmpty() &&
+            local.subscriptions.isEmpty() && local.accounts.isEmpty() && file.books.none { it.uid == initial.uid }
+        val existing = local.books.associateBy { it.uid }
+        val targets = file.books.associate { book ->
+            book.id to when {
+                emptyDefault && book == file.books.first() -> initial
+                book.uid in existing -> existing.getValue(book.uid)
+                file.version == 2 -> local.books.find {
+                    it.id == book.id && it.createdAt == book.createdAt && it.name == book.name
                 }
-            )
+                else -> null
+            }
         }
-        root.put("ledgerBooks", booksArr)
-
-        val txArr = JSONArray()
-        db.transactionDao().getAllOnce().forEach { tx ->
-            txArr.put(
-                JSONObject().apply {
-                    put("id", tx.id)
-                    put("amount", tx.amount)
-                    put("type", tx.type)
-                    put("category", tx.category)
-                    put("merchant", tx.merchant)
-                    put("note", tx.note)
-                    put("source", tx.source)
-                    put("rawNotification", tx.rawNotification ?: JSONObject.NULL)
-                    put("timestamp", tx.timestamp)
-                    put("ledgerId", tx.ledgerId)
-                }
-            )
+        val ids = local.transactions.mapTo(mutableSetOf()) { it.uid }
+        val keys = local.transactions.mapNotNullTo(mutableSetOf()) { tx -> tx.externalId?.let { tx.ledgerId to it } }
+        val legacy = if (file.version == 2) local.transactions.associateBy { it.id } else emptyMap()
+        val newRows = file.transactions.filter { row ->
+            val book = targets[row.ledgerId]
+            val prior = legacy[row.id]
+            val migrated = prior != null && prior.ledgerId == book?.id && prior.timestamp == row.timestamp
+            val external = row.externalId
+            !migrated && ids.add(row.uid) && (external == null || keys.add((book?.id ?: -row.ledgerId) to external))
         }
-        root.put("transactions", txArr)
-
-        val rulesArr = JSONArray()
-        db.merchantRuleDao().getAllOnce().forEach { r ->
-            rulesArr.put(
-                JSONObject().apply {
-                    put("merchant", r.merchant)
-                    put("category", r.category)
-                    put("updatedAt", r.updatedAt)
-                }
-            )
-        }
-        root.put("merchantRules", rulesArr)
-
-        val catBudgetsArr = JSONArray()
-        db.categoryBudgetDao().getAllOnce().forEach { cb ->
-            catBudgetsArr.put(
-                JSONObject().apply {
-                    put("ledgerId", cb.ledgerId)
-                    put("category", cb.category)
-                    put("limitAmount", cb.limitAmount)
-                }
-            )
-        }
-        root.put("categoryBudgets", catBudgetsArr)
-
-        val subsArr = JSONArray()
-        db.subscriptionDao().getAllOnce().forEach { s ->
-            subsArr.put(
-                JSONObject().apply {
-                    put("id", s.id)
-                    put("name", s.name)
-                    put("amount", s.amount)
-                    put("billingDay", s.billingDay)
-                    put("category", s.category)
-                    put("enabled", s.enabled)
-                }
-            )
-        }
-        root.put("subscriptions", subsArr)
-
-        root.put("customExpenseCategories", JSONArray(AppPrefs.getCustomExpenseCategories(context)))
-        root.put("customIncomeCategories", JSONArray(AppPrefs.getCustomIncomeCategories(context)))
-
-        return root.toString(2)
+        return RestorePlan(file, targets, emptyDefault, newRows)
     }
 
-    suspend fun importJson(context: Context, jsonText: String): Int {
-        val db = LedgerDatabase.getInstance(context)
-        val root = JSONObject(jsonText)
-
-        root.optJSONArray("ledgerBooks")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                db.ledgerBookDao().insert(
-                    LedgerBookEntity(
-                        id = obj.optLong("id", 0L),
-                        name = obj.optString("name", "默认账本"),
-                        monthlyBudget = obj.optDouble("monthlyBudget", 0.0),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
-                    )
-                )
-            }
-        }
-
-        var importedTxCount = 0
-        root.optJSONArray("transactions")?.let { arr ->
-            val list = mutableListOf<TransactionEntity>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                list.add(
-                    TransactionEntity(
-                        id = obj.optLong("id", 0L),
-                        amount = obj.optDouble("amount", 0.0),
-                        type = obj.optString("type", TransactionType.EXPENSE),
-                        category = obj.optString("category", "其他"),
-                        merchant = obj.optString("merchant", "微信支付"),
-                        note = obj.optString("note", ""),
-                        source = obj.optString("source", TransactionSource.MANUAL),
-                        rawNotification = if (obj.isNull("rawNotification")) null else obj.optString("rawNotification"),
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                        ledgerId = obj.optLong("ledgerId", 1L)
-                    )
-                )
-            }
-            if (list.isNotEmpty()) {
-                db.transactionDao().insertAll(list)
-                importedTxCount = list.size
-            }
-        }
-
-        root.optJSONArray("merchantRules")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val merchant = obj.optString("merchant")
-                val category = obj.optString("category")
-                if (merchant.isNotBlank() && category.isNotBlank()) {
-                    db.merchantRuleDao().upsert(
-                        MerchantRuleEntity(
-                            merchant = merchant,
-                            category = category,
-                            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
-                        )
-                    )
+    suspend fun restore(db: LedgerDatabase, file: Archive): RestorePlan = db.withTransaction {
+        // A notification may have arrived while the preview was displayed. Reconcile again under the write lock.
+        val local = snapshot(db)
+        val plan = plan(local, file)
+        val books = db.ledgerBookDao()
+        val names = local.books.mapTo(mutableSetOf()) { it.name }
+        val ids = file.books.associate { book ->
+            val target = plan.targets[book.id]
+            val id = when {
+                plan.adoptDefault && book == file.books.first() -> {
+                    books.update(book.copy(id = 1))
+                    1L
                 }
+                target == null -> {
+                    var name = book.name
+                    var number = 1
+                    while (!names.add(name)) {
+                        name = "${book.name}（导入${number++}）"
+                    }
+                    books.insert(book.copy(id = 0, name = name))
+                }
+                else -> target.id
+            }
+            book.id to id
+        }
+        val accounts = local.accounts.mapTo(mutableSetOf()) { it.ledgerId to it.key }
+        for (account in file.accounts) {
+            val id = ids.getValue(account.ledgerId)
+            if (accounts.add(id to account.key)) db.accountDao().save(account.copy(ledgerId = id))
+        }
+        plan.newRows.chunked(500).forEach { batch ->
+            db.transactionDao().insertAll(batch.map { it.copy(id = 0, ledgerId = ids.getValue(it.ledgerId)) })
+        }
+        val rules = local.rules.mapTo(mutableSetOf()) { Triple(it.ledgerId, it.direction, it.merchant) }
+        for (rule in file.rules) {
+            val id = ids.getValue(rule.ledgerId)
+            if (rules.add(Triple(id, rule.direction, rule.merchant))) {
+                db.merchantRuleDao().upsert(rule.copy(ledgerId = id))
             }
         }
-
-        root.optJSONArray("categoryBudgets")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                db.categoryBudgetDao().upsert(
-                    CategoryBudgetEntity(
-                        ledgerId = obj.optLong("ledgerId", 1L),
-                        category = obj.optString("category", "其他"),
-                        limitAmount = obj.optDouble("limitAmount", 0.0)
-                    )
-                )
+        val limits = local.budgets.mapTo(mutableSetOf()) { it.ledgerId to it.category }
+        for (limit in file.budgets) {
+            val id = ids.getValue(limit.ledgerId)
+            if (limits.add(id to limit.category)) db.categoryBudgetDao().upsert(limit.copy(ledgerId = id))
+        }
+        val subscriptions = local.subscriptions.mapTo(mutableSetOf()) { it.uid }
+        for (sub in file.subscriptions) {
+            val id = ids.getValue(sub.ledgerId)
+            val migrated = file.version == 2 && local.subscriptions.any {
+                it.id == sub.id && it.name == sub.name && it.amountFen == sub.amountFen
+            }
+            if (!migrated && subscriptions.add(sub.uid)) {
+                db.subscriptionDao().insert(sub.copy(id = 0, ledgerId = id))
             }
         }
+        db.categoryDao().insert(file.categories)
+        plan
+    }
 
-        root.optJSONArray("subscriptions")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                db.subscriptionDao().insert(
-                    SubscriptionEntity(
-                        id = obj.optLong("id", 0L),
-                        name = obj.optString("name", "订阅"),
-                        amount = obj.optDouble("amount", 0.0),
-                        billingDay = obj.optInt("billingDay", 1).coerceIn(1, 31),
-                        category = obj.optString("category", "水电通讯"),
-                        enabled = obj.optBoolean("enabled", true)
-                    )
-                )
-            }
-        }
+    fun csvField(value: String): String {
+        val dangerous = value.trimStart().firstOrNull() in listOf('=', '+', '-', '@', '＝', '＋', '－', '＠')
+        val plain = if (dangerous) "'$value" else value
+        return "\"" + plain.replace("\"", "\"\"") + "\""
+    }
 
-        root.optJSONArray("customExpenseCategories")?.let { arr ->
-            val cats = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            if (cats.isNotEmpty()) AppPrefs.setCustomExpenseCategories(context, cats)
+    suspend fun exportCsv(db: LedgerDatabase, writer: Writer) {
+        val data = db.withTransaction { snapshot(db) }
+        val books = data.books.associateBy { it.id }
+        val accounts = data.accounts.associate { (it.ledgerId to it.key) to it.name }
+        fun name(book: Long, key: String) = accounts[book to key] ?: Accounts.names[key].orEmpty()
+        val format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+        writer.write("\uFEFF账本,时间,类型,分类,商户,金额,来源,备注,账户,转入账户\r\n")
+        for (tx in data.transactions) {
+            if (tx.pending) continue
+            val fields = listOf(
+                books.getValue(tx.ledgerId).name, format.format(Instant.ofEpochMilli(tx.timestamp)),
+                TransactionType.labels.getValue(tx.type), tx.category, tx.merchant,
+                Money.plain(tx.amountFen), TransactionSource.labels.getValue(tx.source), tx.note,
+                name(tx.ledgerId, tx.accountId), tx.toAccountId?.let { name(tx.ledgerId, it) }.orEmpty()
+            )
+            writer.write(fields.joinToString(",", transform = ::csvField))
+            writer.write("\r\n")
         }
-        root.optJSONArray("customIncomeCategories")?.let { arr ->
-            val cats = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            if (cats.isNotEmpty()) AppPrefs.setCustomIncomeCategories(context, cats)
-        }
-
-        return importedTxCount
     }
 }

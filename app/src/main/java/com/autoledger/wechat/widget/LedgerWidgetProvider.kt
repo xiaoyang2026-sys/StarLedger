@@ -11,121 +11,76 @@ import com.autoledger.wechat.MainActivity
 import com.autoledger.wechat.R
 import com.autoledger.wechat.data.AppPrefs
 import com.autoledger.wechat.data.LedgerDatabase
-import com.autoledger.wechat.data.TransactionType
+import com.autoledger.wechat.data.Money
+import com.autoledger.wechat.ui.startMillis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.util.Calendar
-import java.util.Locale
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDate
+import java.time.YearMonth
 
 class LedgerWidgetProvider : AppWidgetProvider() {
-
-    override fun onUpdate(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
-    ) {
-        updateAllWidgets(context, appWidgetManager, appWidgetIds)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val result = goAsync()
+        scope.launch {
+            try {
+                refresh(context.applicationContext, manager, ids)
+            } finally {
+                result.finish()
+            }
+        }
     }
 
     companion object {
+        const val QUICK_ADD = "com.autoledger.wechat.QUICK_ADD"
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val updates = Mutex()
+
         fun requestUpdate(context: Context) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
-            val ids = appWidgetManager.getAppWidgetIds(
-                ComponentName(context, LedgerWidgetProvider::class.java)
+            val app = context.applicationContext
+            val manager = AppWidgetManager.getInstance(app)
+            val ids = manager.getAppWidgetIds(ComponentName(app, LedgerWidgetProvider::class.java))
+            if (ids.isNotEmpty()) scope.launch { refresh(app, manager, ids) }
+        }
+
+        private suspend fun refresh(context: Context, manager: AppWidgetManager, ids: IntArray) = updates.withLock {
+            val views = RemoteViews(context.packageName, R.layout.widget_ledger)
+            val db = LedgerDatabase.getInstance(context)
+            val book = db.ledgerBookDao().getById(AppPrefs.getActiveLedgerId(context)) ?: return@withLock
+            val date = LocalDate.now()
+            val month = YearMonth.from(date)
+            val dao = db.transactionDao()
+            val monthNet = dao.totals(book.id, month.startMillis(), month.plusMonths(1).startMillis()).net
+            val today = dao.totals(book.id, date.startMillis(), date.plusDays(1).startMillis()).net
+            val hidden = AppPrefs.isPrivate(context)
+            val remaining = book.budgetFen - monthNet
+            val label = when {
+                hidden -> "已隐藏金额"
+                book.budgetFen == 0L -> "本月净支出"
+                remaining < 0 -> "本月超出预算"
+                else -> "本月剩余预算"
+            }
+            val amount = if (book.budgetFen == 0L) monthNet else kotlin.math.abs(remaining)
+            views.setTextViewText(R.id.widget_title, if (hidden) "微记账" else "微记账 · ${book.name}")
+            views.setTextViewText(R.id.widget_primary_label, label)
+            views.setTextViewText(R.id.widget_primary_value, if (hidden) "••••••" else "¥ ${Money.format(amount)}")
+            views.setTextViewText(
+                R.id.widget_secondary_info,
+                if (hidden) "点按快速记账" else "今日净支出 ¥${Money.format(today)}  ·  ＋记一笔"
             )
-            if (ids.isNotEmpty()) {
-                updateAllWidgets(context, appWidgetManager, ids)
+            val intent = Intent(context, MainActivity::class.java).apply {
+                action = QUICK_ADD
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-        }
-
-        private fun updateAllWidgets(
-            context: Context,
-            appWidgetManager: AppWidgetManager,
-            appWidgetIds: IntArray
-        ) {
-            val appCtx = context.applicationContext
-            CoroutineScope(Dispatchers.IO).launch {
-                val db = LedgerDatabase.getInstance(appCtx)
-                val ledgerId = AppPrefs.getActiveLedgerId(appCtx)
-                val book = db.ledgerBookDao().getById(ledgerId)
-                val bookName = book?.name ?: "默认账本"
-                val budget = book?.monthlyBudget ?: 0.0
-
-                val cal = Calendar.getInstance()
-                val todayStart = Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-
-                cal.set(Calendar.DAY_OF_MONTH, 1)
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-                val monthStart = cal.timeInMillis
-                cal.add(Calendar.MONTH, 1)
-                val monthEnd = cal.timeInMillis
-
-                val monthTxs = db.transactionDao().getByLedgerAndRangeOnce(ledgerId, monthStart, monthEnd)
-                val monthExpense = monthTxs.sumOf {
-                    when (it.type) {
-                        TransactionType.EXPENSE -> it.amount
-                        TransactionType.REFUND -> -it.amount
-                        else -> 0.0
-                    }
-                }.coerceAtLeast(0.0)
-
-                val todayExpense = monthTxs.filter { it.timestamp >= todayStart }.sumOf {
-                    when (it.type) {
-                        TransactionType.EXPENSE -> it.amount
-                        TransactionType.REFUND -> -it.amount
-                        else -> 0.0
-                    }
-                }.coerceAtLeast(0.0)
-
-                val views = RemoteViews(appCtx.packageName, R.layout.widget_ledger)
-                views.setTextViewText(R.id.widget_title, "微记账 · $bookName")
-
-                if (budget > 0.0) {
-                    val remaining = budget - monthExpense
-                    if (remaining >= 0.0) {
-                        views.setTextViewText(R.id.widget_primary_label, "本月预算剩余")
-                        views.setTextViewText(R.id.widget_primary_value, "¥ ${fmt(remaining)}")
-                    } else {
-                        views.setTextViewText(R.id.widget_primary_label, "本月预算已超支")
-                        views.setTextViewText(R.id.widget_primary_value, "-¥ ${fmt(-remaining)}")
-                    }
-                    views.setTextViewText(
-                        R.id.widget_secondary_info,
-                        "已花 ¥${fmt(monthExpense)} · 今日 ¥${fmt(todayExpense)}"
-                    )
-                } else {
-                    views.setTextViewText(R.id.widget_primary_label, "本月净支出")
-                    views.setTextViewText(R.id.widget_primary_value, "¥ ${fmt(monthExpense)}")
-                    views.setTextViewText(
-                        R.id.widget_secondary_info,
-                        "今日已花 ¥${fmt(todayExpense)} · 点击记账"
-                    )
-                }
-
-                val launchIntent = Intent(appCtx, MainActivity::class.java)
-                val pendingIntent = PendingIntent.getActivity(
-                    appCtx,
-                    0,
-                    launchIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            views.setOnClickPendingIntent(
+                R.id.widget_root, PendingIntent.getActivity(
+                    context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
-
-                for (id in appWidgetIds) {
-                    appWidgetManager.updateAppWidget(id, views)
-                }
-            }
+            )
+            manager.updateAppWidget(ids, views)
         }
-
-        private fun fmt(value: Double): String = String.format(Locale.CHINA, "%.2f", value)
     }
 }

@@ -8,111 +8,127 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class PastMonth(val position: Int, val expense: Long, val income: Long, val count: Int)
+data class Totals(val count: Int, val expense: Long, val income: Long, val refund: Long, val moved: Long = 0) {
+    val net: Long get() = expense - refund
+    val balance: Long get() = income - net
+}
+
+private const val SUMS = """
+    SELECT count(*) AS count,
+    coalesce(sum(CASE WHEN type='EXPENSE' THEN amountFen ELSE 0 END),0) AS expense,
+    coalesce(sum(CASE WHEN type='INCOME' THEN amountFen ELSE 0 END),0) AS income,
+    coalesce(sum(CASE WHEN type IN ('REFUND','REIMBURSE') THEN amountFen ELSE 0 END),0) AS refund,
+    coalesce(sum(CASE WHEN type='TRANSFER' THEN amountFen ELSE 0 END),0) AS moved
+    FROM transactions
+"""
+
+private const val FILTER = """
+    WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:start AND timestamp<:end
+    AND (:type='' OR type=:type)
+    AND (:source='' OR source=:source)
+    AND (:category='' OR category=:category)
+    AND (:merchant='' OR merchant=:merchant)
+    AND (:account='' OR accountId=:account OR toAccountId=:account)
+    AND (:review=0 OR needsReview=1)
+    AND (:term='' OR instr(lower(merchant),lower(:term))>0 OR instr(lower(category),lower(:term))>0
+        OR instr(lower(note),lower(:term))>0 OR amountFen=:amount)
+"""
+
 @Dao
 interface TransactionDao {
-    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
-    fun observeAll(): Flow<List<TransactionEntity>>
+    @Query("""SELECT * FROM transactions WHERE ledgerId=:ledgerId AND pending=0
+        AND timestamp>=:start AND timestamp<:end ORDER BY timestamp DESC,id DESC""")
+    fun observeMonth(ledgerId: Long, start: Long, end: Long): Flow<List<TransactionEntity>>
 
-    @Query(
-        """
-        SELECT * FROM transactions
-        WHERE ledgerId = :ledgerId AND timestamp >= :startMillis AND timestamp < :endMillis
-        ORDER BY timestamp DESC
-        """
-    )
-    fun observeByLedgerAndRange(
-        ledgerId: Long,
-        startMillis: Long,
-        endMillis: Long
+    // Pass month boundaries in the user's zone. Never load five months of descriptions to draw six bars.
+    @Query("""SELECT CASE WHEN timestamp<:b1 THEN 0 WHEN timestamp<:b2 THEN 1
+        WHEN timestamp<:b3 THEN 2 WHEN timestamp<:b4 THEN 3 ELSE 4 END AS position,
+        sum(CASE type WHEN 'EXPENSE' THEN amountFen WHEN 'REFUND' THEN -amountFen WHEN 'REIMBURSE' THEN -amountFen ELSE 0 END) AS expense,
+        sum(CASE WHEN type='INCOME' THEN amountFen ELSE 0 END) AS income, count(*) AS count
+        FROM transactions WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:start AND timestamp<:end
+        GROUP BY position""")
+    fun observePast(ledgerId: Long, start: Long, b1: Long, b2: Long, b3: Long, b4: Long, end: Long): Flow<List<PastMonth>>
+
+    @Query(SUMS + " WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:start AND timestamp<:end")
+    suspend fun totals(ledgerId: Long, start: Long, end: Long): Totals
+
+    @Query("SELECT * FROM transactions " + FILTER + " ORDER BY timestamp DESC,id DESC LIMIT :limit")
+    fun search(
+        ledgerId: Long, start: Long, end: Long, type: String, source: String, category: String,
+        merchant: String, account: String, review: Boolean, term: String, amount: Long, limit: Int
     ): Flow<List<TransactionEntity>>
 
-    @Query(
-        """
-        SELECT * FROM transactions
-        WHERE ledgerId = :ledgerId AND timestamp >= :startMillis AND timestamp < :endMillis
-        ORDER BY timestamp DESC
-        """
-    )
-    suspend fun getByLedgerAndRangeOnce(
-        ledgerId: Long,
-        startMillis: Long,
-        endMillis: Long
-    ): List<TransactionEntity>
+    @Query(SUMS + FILTER)
+    fun searchTotals(
+        ledgerId: Long, start: Long, end: Long, type: String, source: String, category: String,
+        merchant: String, account: String, review: Boolean, term: String, amount: Long
+    ): Flow<Totals>
 
-    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
+    @Query("SELECT * FROM transactions WHERE ledgerId=:ledgerId AND pending=1 ORDER BY timestamp DESC,id DESC")
+    fun pending(ledgerId: Long): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE ledgerId=:ledgerId AND externalId=:externalId LIMIT 1")
+    suspend fun findExternal(ledgerId: Long, externalId: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions ORDER BY timestamp DESC, id DESC")
     suspend fun getAllOnce(): List<TransactionEntity>
 
-    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    @Query("SELECT * FROM transactions WHERE id=:id")
     suspend fun getById(id: Long): TransactionEntity?
 
-    @Query(
-        """
-        SELECT * FROM transactions
-        WHERE ledgerId = :ledgerId AND source = 'WECHAT_AUTO' AND type = :type
-          AND ABS(amount - :amount) < 0.001
-          AND timestamp >= :sinceMillis
-          AND (rawNotification = :rawNotification OR merchant = :merchant)
-        LIMIT 1
-        """
-    )
-    suspend fun findRecentDuplicate(
-        ledgerId: Long,
-        type: String,
-        amount: Double,
-        merchant: String,
-        rawNotification: String?,
-        sinceMillis: Long
-    ): TransactionEntity?
+    @Query("""SELECT * FROM transactions WHERE ledgerId=:ledgerId AND source=:source
+        AND type=:type AND amountFen=:amount AND timestamp BETWEEN :start AND :end
+        ORDER BY timestamp DESC,id DESC""")
+    suspend fun nearbyAuto(
+        ledgerId: Long, source: String, type: String, amount: Long, start: Long, end: Long
+    ): List<TransactionEntity>
 
-    @Query(
-        """
-        SELECT * FROM transactions
-        WHERE ledgerId = :ledgerId AND source = 'WECHAT_AUTO' AND type = :type
-          AND ABS(amount - :amount) < 0.001
-          AND timestamp >= :sinceMillis
-        ORDER BY timestamp DESC
-        LIMIT 1
-        """
-    )
-    suspend fun findRecentByAmount(
-        ledgerId: Long,
-        type: String,
-        amount: Double,
-        sinceMillis: Long
-    ): TransactionEntity?
+    @Query("""SELECT * FROM transactions WHERE ledgerId=:ledgerId AND timestamp BETWEEN :start AND :end
+        ORDER BY timestamp DESC,id DESC""")
+    suspend fun within(ledgerId: Long, start: Long, end: Long): List<TransactionEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT externalId FROM transactions WHERE ledgerId=:ledgerId AND externalId IS NOT NULL")
+    suspend fun externalIds(ledgerId: Long): List<String>
+
+    @Query("SELECT externalId FROM transactions WHERE ledgerId=:ledgerId AND externalId LIKE 'sub:%'")
+    fun observeBilled(ledgerId: Long): Flow<List<String>>
+
+    @Insert
     suspend fun insert(transaction: TransactionEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertAll(transactions: List<TransactionEntity>)
 
     @Update
-    suspend fun update(transaction: TransactionEntity)
+    suspend fun update(transaction: TransactionEntity): Int
 
     @Delete
-    suspend fun delete(transaction: TransactionEntity)
-
-    @Query("DELETE FROM transactions WHERE ledgerId = :ledgerId")
-    suspend fun deleteByLedger(ledgerId: Long)
+    suspend fun delete(transaction: TransactionEntity): Int
 }
 
 @Dao
 interface LedgerBookDao {
-    @Query("SELECT * FROM ledger_books ORDER BY id ASC")
+    @Query("SELECT * FROM ledger_books ORDER BY id")
     fun observeAll(): Flow<List<LedgerBookEntity>>
 
-    @Query("SELECT * FROM ledger_books ORDER BY id ASC")
+    @Query("SELECT * FROM ledger_books ORDER BY id")
     suspend fun getAllOnce(): List<LedgerBookEntity>
 
-    @Query("SELECT * FROM ledger_books WHERE id = :id LIMIT 1")
+    @Query("SELECT * FROM ledger_books WHERE id=:id")
     suspend fun getById(id: Long): LedgerBookEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insert(book: LedgerBookEntity): Long
 
     @Update
     suspend fun update(book: LedgerBookEntity)
+
+    @Query("UPDATE ledger_books SET budgetFen=:amount WHERE id=:ledgerId")
+    suspend fun setBudget(ledgerId: Long, amount: Long)
+
+    @Query("UPDATE ledger_books SET name=:name WHERE id=:ledgerId")
+    suspend fun rename(ledgerId: Long, name: String)
 
     @Delete
     suspend fun delete(book: LedgerBookEntity)
@@ -120,14 +136,14 @@ interface LedgerBookDao {
 
 @Dao
 interface MerchantRuleDao {
-    @Query("SELECT * FROM merchant_rules ORDER BY updatedAt DESC")
-    fun observeAll(): Flow<List<MerchantRuleEntity>>
+    @Query("SELECT * FROM merchant_rules WHERE ledgerId=:ledgerId ORDER BY updatedAt DESC")
+    fun observe(ledgerId: Long): Flow<List<MerchantRuleEntity>>
 
-    @Query("SELECT * FROM merchant_rules ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM merchant_rules")
     suspend fun getAllOnce(): List<MerchantRuleEntity>
 
-    @Query("SELECT * FROM merchant_rules WHERE merchant = :merchant LIMIT 1")
-    suspend fun findByMerchant(merchant: String): MerchantRuleEntity?
+    @Query("SELECT category FROM merchant_rules WHERE ledgerId=:ledgerId AND direction=:direction AND merchant=:merchant")
+    suspend fun category(ledgerId: Long, direction: String, merchant: String): String?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rule: MerchantRuleEntity)
@@ -138,7 +154,7 @@ interface MerchantRuleDao {
 
 @Dao
 interface CategoryBudgetDao {
-    @Query("SELECT * FROM category_budgets WHERE ledgerId = :ledgerId")
+    @Query("SELECT * FROM category_budgets WHERE ledgerId=:ledgerId")
     fun observeByLedger(ledgerId: Long): Flow<List<CategoryBudgetEntity>>
 
     @Query("SELECT * FROM category_budgets")
@@ -147,19 +163,22 @@ interface CategoryBudgetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(budget: CategoryBudgetEntity)
 
-    @Query("DELETE FROM category_budgets WHERE ledgerId = :ledgerId AND category = :category")
+    @Query("DELETE FROM category_budgets WHERE ledgerId=:ledgerId AND category=:category")
     suspend fun delete(ledgerId: Long, category: String)
 }
 
 @Dao
 interface SubscriptionDao {
-    @Query("SELECT * FROM subscriptions ORDER BY billingDay ASC")
-    fun observeAll(): Flow<List<SubscriptionEntity>>
+    @Query("SELECT * FROM subscriptions WHERE ledgerId=:ledgerId ORDER BY billingDay,id")
+    fun observe(ledgerId: Long): Flow<List<SubscriptionEntity>>
 
-    @Query("SELECT * FROM subscriptions ORDER BY billingDay ASC")
+    @Query("SELECT * FROM subscriptions")
     suspend fun getAllOnce(): List<SubscriptionEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM subscriptions WHERE id=:id")
+    suspend fun find(id: Long): SubscriptionEntity?
+
+    @Insert
     suspend fun insert(sub: SubscriptionEntity): Long
 
     @Update
@@ -167,4 +186,19 @@ interface SubscriptionDao {
 
     @Delete
     suspend fun delete(sub: SubscriptionEntity)
+}
+
+@Dao
+interface CategoryDao {
+    @Query("SELECT * FROM custom_categories ORDER BY rowid")
+    fun observeAll(): Flow<List<CustomCategory>>
+
+    @Query("SELECT * FROM custom_categories ORDER BY rowid")
+    suspend fun getAllOnce(): List<CustomCategory>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(categories: List<CustomCategory>)
+
+    @Delete
+    suspend fun delete(category: CustomCategory)
 }

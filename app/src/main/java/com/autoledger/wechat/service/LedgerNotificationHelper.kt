@@ -13,9 +13,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.autoledger.wechat.MainActivity
 import com.autoledger.wechat.R
+import com.autoledger.wechat.data.AppPrefs
+import com.autoledger.wechat.data.Money
 import com.autoledger.wechat.data.TransactionEntity
 import com.autoledger.wechat.data.TransactionType
-import java.util.Locale
 
 object LedgerNotificationHelper {
     const val CHANNEL_ID = "auto_ledger_channel"
@@ -28,7 +29,7 @@ object LedgerNotificationHelper {
             "自动记账提醒",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "微信支付自动入账后的轻提示通知，点击可快速修改分类或备注"
+            description = "收到交易后的轻提示，点按可核对分类和金额"
         }
         manager.createNotificationChannel(channel)
     }
@@ -56,31 +57,30 @@ object LedgerNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val sign = when (transaction.type) {
-            TransactionType.INCOME -> "+"
-            TransactionType.REFUND -> "退+"
-            else -> "-"
+        val hidden = AppPrefs.isPrivate(context)
+        val title = when {
+            transaction.pending -> "有一笔资金变动待确认"
+            hidden -> "已记录一笔交易"
+            else -> "已记${TransactionType.labels[transaction.type]} · ${transaction.category}"
         }
-        val formattedAmount = String.format(Locale.CHINA, "%.2f", transaction.amount)
-        val title = if (transaction.type == TransactionType.REFUND) {
-            "已自动冲抵退款 · ${transaction.category}"
-        } else {
-            "已自动记账 · ${transaction.category}"
-        }
-        val body = "${sign}¥$formattedAmount · ${transaction.merchant}（点击修改）"
+        val body = if (hidden) "打开微记账查看详情" else
+            "${transaction.merchant} · ¥${Money.format(transaction.amountFen)}"
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
-        NotificationManagerCompat.from(context).notify(
-            (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
-            notification
-        )
+        try {
+            NotificationManagerCompat.from(context).notify(transaction.id.toInt(), notification)
+        } catch (_: SecurityException) {
+            // The notification permission can be revoked between checking it and posting.
+        }
     }
 }

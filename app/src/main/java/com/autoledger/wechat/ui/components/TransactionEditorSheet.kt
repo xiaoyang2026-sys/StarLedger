@@ -1,226 +1,317 @@
 package com.autoledger.wechat.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.autoledger.wechat.data.TransactionEntity
-import com.autoledger.wechat.data.TransactionType
-import com.autoledger.wechat.ui.theme.ExpenseRed
-import java.util.Locale
+import androidx.compose.ui.unit.sp
+import com.autoledger.wechat.data.*
+import com.autoledger.wechat.ui.*
+import com.autoledger.wechat.ui.theme.*
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.autoledger.wechat.parser.WeChatNotificationParser
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private val editorTime = DateTimeFormatter.ofPattern("HH:mm")
+private val editorDate = DateTimeFormatter.ofPattern("yyyy/MM/dd")
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionEditorSheet(
-    existing: TransactionEntity?,
-    expenseCategories: List<String>,
-    incomeCategories: List<String>,
-    onDismiss: () -> Unit,
-    onSave: (amount: Double, type: String, category: String, merchant: String, note: String) -> Unit,
-    onDelete: ((TransactionEntity) -> Unit)? = null
+    vm: LedgerViewModel, editor: EditorSession, report: MonthReport,
+    accounts: List<AccountBalance>, custom: List<CustomCategory>
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val seed = editor.seed
+    val existing = editor.original
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val zone = ZoneId.systemDefault()
+    var type by rememberSaveable { mutableStateOf(seed.type) }
+    var expression by rememberSaveable { mutableStateOf(if (seed.amountFen > 0) Money.plain(seed.amountFen) else "") }
+    var merchant by rememberSaveable { mutableStateOf(seed.merchant) }
+    var note by rememberSaveable { mutableStateOf(seed.note) }
+    var category by rememberSaveable { mutableStateOf(seed.category) }
+    var stamp by rememberSaveable { mutableLongStateOf(seed.timestamp) }
+    var account by rememberSaveable { mutableStateOf(seed.accountId) }
+    var target by rememberSaveable { mutableStateOf(seed.toAccountId ?: Accounts.BANK) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var customSelection by rememberSaveable { mutableStateOf(existing != null || seed.amountFen > 0L) }
+    var learn by rememberSaveable { mutableStateOf(true) }
+    var deleting by remember { mutableStateOf(false) }
+    var showExpression by rememberSaveable { mutableStateOf(false) }
+    val rules by vm.rules.collectAsStateWithLifecycle()
+    val options = accounts.associate { it.account.key to it.account.name }.ifEmpty { Accounts.names }
+    val choices = categories(type, custom)
+    val isTransfer = type == TransactionType.TRANSFER
+    val dateTime = Instant.ofEpochMilli(stamp).atZone(zone)
+    val amount = remember(expression) { Money.calculate(expression) }
+    val valid = amount != null && amount > 0 && (!isTransfer || account != target) && !vm.saving
+    val exactRule = rules.find { it.ledgerId == seed.ledgerId && it.merchant == merchant.trim() &&
+        it.direction == TransactionType.direction(type) }
+    val suggested = if (!isTransfer && merchant.isNotBlank()) {
+        exactRule?.category ?: WeChatNotificationParser.inferCategory(type, merchant, merchant)
+            .takeIf { it !in listOf("其他", "微信收款") && it in choices }
+    } else null
+    val selected = if (customSelection || suggested == null) category else suggested
+    val shown = if (expanded || choices.size <= 8) (choices + selected).distinct()
+        else if (selected in choices.take(8)) choices.take(8) else choices.take(7) + selected
+    fun setMovement(name: String) {
+        category = name
+        val movement = Accounts.movements[name] ?: return
+        account = movement.first
+        target = movement.second
+    }
 
-    var type by remember(existing) { mutableStateOf(existing?.type ?: TransactionType.EXPENSE) }
-    var amountText by remember(existing) {
-        mutableStateOf(
-            if (existing != null) String.format(Locale.CHINA, "%.2f", existing.amount) else ""
+    fun save(again: Boolean) {
+        if (!valid) return
+        val name = merchant.trim().ifEmpty {
+            when (type) {
+                TransactionType.INCOME -> "手动收入"
+                TransactionType.TRANSFER -> selected
+                TransactionType.REFUND, TransactionType.REIMBURSE -> "退款冲抵"
+                else -> "手动支出"
+            }
+        }
+        val row = seed.copy(
+            amountFen = amount, type = type, category = selected, merchant = name, note = note.trim(),
+            accountId = account, toAccountId = if (isTransfer) target else null, timestamp = stamp
         )
+        focus.clearFocus()
+        vm.save(row, learn, again)
     }
-    var category by remember(existing) {
-        mutableStateOf(existing?.category ?: expenseCategories.firstOrNull() ?: "餐饮美食")
-    }
-    var merchant by remember(existing) { mutableStateOf(existing?.merchant ?: "") }
-    var note by remember(existing) { mutableStateOf(existing?.note ?: "") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    val categories = if (type == TransactionType.INCOME) incomeCategories else expenseCategories
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+        onDismissRequest = vm::dismissEditor, sheetState = rememberModalBottomSheetState(true),
+        modifier = Modifier.statusBarsPadding(),
+        containerColor = colors.surface, dragHandle = null
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = if (existing == null) "记一笔" else "修改账单",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = type == TransactionType.EXPENSE,
-                    onClick = {
-                        type = TransactionType.EXPENSE
-                        if (category !in expenseCategories) {
-                            category = expenseCategories.firstOrNull() ?: "餐饮美食"
-                        }
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
-                ) {
-                    Text("支出")
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 55.dp), verticalAlignment = Alignment.CenterVertically) {
+                val title = when {
+                    seed.pending -> "核对后入账"
+                    existing != null -> "编辑账单"
+                    else -> "记一笔"
                 }
-                SegmentedButton(
-                    selected = type == TransactionType.INCOME,
-                    onClick = {
-                        type = TransactionType.INCOME
-                        if (category !in incomeCategories) {
-                            category = incomeCategories.firstOrNull() ?: "微信收款"
-                        }
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
-                ) {
-                    Text("收入")
-                }
-                SegmentedButton(
-                    selected = type == TransactionType.REFUND,
-                    onClick = {
-                        type = TransactionType.REFUND
-                        if (category !in expenseCategories) {
-                            category = expenseCategories.firstOrNull() ?: "购物消费"
-                        }
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
-                ) {
-                    Text("退款冲抵")
-                }
+                Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(12.dp))
+                Text(report.book.name, Modifier.weight(1f), fontSize = 13.sp, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (existing != null) ActionIcon(Icons.Rounded.DeleteOutline, "删除账单", tint = colors.error) { deleting = true }
+                ActionIcon(Icons.Rounded.Close, "关闭编辑", action = vm::dismissEditor)
             }
-
-            if (type == TransactionType.REFUND) {
-                Text(
-                    text = "退款冲抵会自动从对应分类和本月净支出中扣除，避免支出虚高。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { input ->
-                    if (input.isEmpty() || input.matches(Regex("""^\d*\.?\d{0,2}$"""))) {
-                        amountText = input
-                        errorMessage = null
-                    }
-                },
-                label = { Text("金额 (元)") },
-                prefix = { Text("¥ ") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                isError = errorMessage != null,
-                supportingText = errorMessage?.let { msg -> { Text(msg) } },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Text(
-                text = if (type == TransactionType.REFUND) "选择要冲抵的支出分类" else "选择分类",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Column(
+                Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                categories.forEach { cat ->
-                    FilterChip(
-                        selected = category == cat,
-                        onClick = { category = cat },
-                        label = { Text(cat) }
+                Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    TransactionType.labels.forEach { (id, label) ->
+                        Option(label, type == id, Modifier.weight(1f)) {
+                            if (id != type) {
+                                focus.clearFocus()
+                                val before = type
+                                type = id
+                                expanded = false
+                                customSelection = false
+                                if (id == TransactionType.TRANSFER) {
+                                    setMovement("账户互转")
+                                } else {
+                                    if (before == TransactionType.TRANSFER) account = seed.accountId
+                                    val available = categories(id, custom)
+                                    if (category !in available) category = available.first()
+                                }
+                            }
+                        }
+                    }
+                }
+                if (seed.pending) {
+                    Caption("这笔交易还未计入收支。请核对是否已从其他渠道记录。", color = colors.tertiary)
+                }
+                OutlinedTextField(
+                    expression, { if (it.length <= 80) expression = it.replace("￥", "").replace("¥", "") },
+                    modifier = Modifier.fillMaxWidth(), prefix = { Text("¥ ", fontSize = 21.sp) },
+                    textStyle = TextStyle(fontSize = if (expression.length > 13) 21.sp else 30.sp,
+                        fontWeight = FontWeight.SemiBold, color = colors.onSurface),
+                    placeholder = { Text("0.00", fontSize = 28.sp, color = colors.outline) },
+                    trailingIcon = {
+                        ActionIcon(Icons.Rounded.Calculate, "金额计算器", tint = colors.primary) {
+                            showExpression = !showExpression
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true, shape = RoundedCornerShape(18.dp),
+                    isError = expression.isNotBlank() && (amount == null || amount <= 0L)
+                )
+                if (showExpression) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf("+", "−", "×", "÷", "清空").forEach { op ->
+                            Option(op, false, Modifier.weight(1f)) {
+                                expression = if (op == "清空") "" else expression.take(79) + op
+                            }
+                        }
+                    }
+                }
+                if (expression.any { it in "+-*×÷/−" } && amount != null) {
+                    Caption("= ¥${Money.format(amount)}", color = colors.primary)
+                } else if (expression.isNotBlank() && (amount == null || amount == 0L)) {
+                    Caption("请输入正数，金额最多两位小数，或补全算式", color = colors.error)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val date = dateTime.toLocalDate()
+                    Option(if (date == LocalDate.now()) "今天" else date.format(editorDate), false, icon = Icons.Rounded.CalendarMonth) {
+                        focus.clearFocus()
+                        val dialog = DatePickerDialog(context, { _, y, m, d ->
+                            stamp = LocalDate.of(y, m + 1, d).atTime(dateTime.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
+                        }, date.year, date.monthValue - 1, date.dayOfMonth)
+                        dialog.datePicker.minDate = 0L
+                        dialog.show()
+                    }
+                    Spacer(Modifier.width(7.dp))
+                    Option(dateTime.format(editorTime), false, icon = Icons.Rounded.Schedule) {
+                        focus.clearFocus()
+                        TimePickerDialog(context, { _, hour, minute ->
+                            stamp = date.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
+                        }, dateTime.hour, dateTime.minute, true).show()
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (date != LocalDate.now().minusDays(1)) {
+                        TextButton({
+                            stamp = LocalDate.now().minusDays(1).atTime(dateTime.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
+                        }) { Text("昨天") }
+                    }
+                }
+                if (!isTransfer && existing == null && report.shortcuts.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        report.shortcuts.filter { it.type == type }.forEach { recent ->
+                            Option(recent.merchant.take(12), false, icon = Icons.Rounded.History) {
+                                merchant = recent.merchant
+                                category = recent.category
+                                account = recent.accountId
+                                customSelection = true
+                                if (expression.isBlank()) expression = Money.plain(recent.amountFen)
+                            }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isTransfer) "资金用途" else "分类", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    if (suggested != null && !customSelection) Caption("  已匹配 $suggested", color = colors.primary)
+                    Spacer(Modifier.weight(1f))
+                    if (choices.size > 8) Text(
+                        if (expanded) "收起" else "全部 ${choices.size} 项",
+                        Modifier.clip(CircleShape).clickable { expanded = !expanded }.padding(7.dp),
+                        color = colors.primary, fontSize = 13.sp
                     )
                 }
-            }
-
-            OutlinedTextField(
-                value = merchant,
-                onValueChange = { merchant = it },
-                label = { Text("商户 / 对象（保存后自动记住该商户分类）") },
-                placeholder = { Text("例如：瑞幸咖啡、王者荣耀点券") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = { Text("备注") },
-                placeholder = { Text("可选") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (!existing?.rawNotification.isNullOrBlank()) {
-                Text(
-                    text = "原始记录：${existing?.rawNotification}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (existing != null && onDelete != null) {
-                    OutlinedButton(
-                        onClick = { onDelete(existing) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ExpenseRed),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("删除")
+                CategoryGrid(shown, selected) {
+                    customSelection = true
+                    if (isTransfer) setMovement(it) else category = it
+                }
+                if (isTransfer) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Picker("转出账户", account, options, Modifier.weight(1f)) { account = it }
+                        ActionIcon(Icons.Rounded.SwapHoriz, "交换账户") {
+                            val previous = target
+                            target = account
+                            account = previous
+                        }
+                        Picker("转入账户", target, options, Modifier.weight(1f)) { target = it }
+                    }
+                    if (account == target) Caption("请选择两个不同的账户", color = colors.error)
+                    else Caption("本金只影响账户余额。利息、手续费或投资收益可另记收支。")
+                } else {
+                    Picker(if (type == TransactionType.EXPENSE) "付款账户" else "收款账户",
+                        account, options, icon = Icons.Rounded.AccountBalanceWallet) { account = it }
+                    if (TransactionType.isOffset(type)) Caption("按到账日期冲减所选分类的支出。")
+                }
+                Field(merchant, if (isTransfer) "对象或用途（选填）" else "商户或对象（选填）", max = 160) {
+                    merchant = it
+                }
+                if (merchant.isNotBlank() && merchant !in WeChatNotificationParser.genericMerchants &&
+                    type in listOf(TransactionType.EXPENSE, TransactionType.INCOME)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(learn, { learn = it })
+                        Text("以后在这个账本用同一分类", fontSize = 13.sp, color = colors.onSurfaceVariant)
                     }
                 }
-                Button(
-                    onClick = {
-                        val parsedAmount = amountText.toDoubleOrNull()
-                        if (parsedAmount == null || parsedAmount <= 0.0) {
-                            errorMessage = "请输入大于 0 的有效金额"
-                            return@Button
+                Field(note, "备注（选填）", max = 512) { note = it }
+                if (existing != null) {
+                    Caption("来源  ${TransactionSource.labels[existing.source]}")
+                    if (!existing.pending) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton({ vm.create(LocalDate.now(), existing) }) { Text("再记一笔") }
+                            if (existing.type == TransactionType.EXPENSE) {
+                                OutlinedButton({ vm.create(LocalDate.now(), existing, offset = true) }) { Text("登记退款") }
+                            }
                         }
-                        onSave(parsedAmount, type, category, merchant, note)
-                    },
-                    modifier = Modifier.weight(2f)
-                ) {
-                    Text("保存")
+                    }
                 }
+                Spacer(Modifier.height(4.dp))
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (existing == null) {
+                    OutlinedButton({ save(true) }, Modifier.height(49.dp), enabled = valid) { Text("保存再记") }
+                } else if (existing.pending) {
+                    OutlinedButton({ vm.delete(existing) }, Modifier.height(49.dp), enabled = !vm.saving) { Text("忽略") }
+                }
+                Button({ save(false) }, modifier = Modifier.weight(1f).height(49.dp), enabled = valid) {
+                    Text(if (seed.pending) "确认入账" else "保存", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+    if (deleting && existing != null) {
+        Confirm("删除这笔账单？", "删除后会同步更新余额和统计。", "删除", { deleting = false }, true) {
+            deleting = false
+            vm.delete(existing)
+        }
+    }
+}
+
+@Composable
+private fun CategoryGrid(names: List<String>, current: String, select: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        names.chunked(4).forEach { group ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                group.forEach { name ->
+                    val badge = badge(name)
+                    val active = name == current
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                            .background(if (active) colors.primaryContainer else colors.surfaceVariant.copy(alpha = .58f))
+                            .clickable { select(name) }.padding(vertical = 9.dp, horizontal = 3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(if (active) Icons.Rounded.CheckCircle else badge.icon, null,
+                            Modifier.size(21.dp), if (active) colors.primary else badge.tint)
+                        Text(name, fontSize = 12.sp, color = if (active) colors.onPrimaryContainer else colors.onSurface,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            overflow = TextOverflow.Ellipsis, maxLines = 1)
+                    }
+                }
+                repeat(4 - group.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

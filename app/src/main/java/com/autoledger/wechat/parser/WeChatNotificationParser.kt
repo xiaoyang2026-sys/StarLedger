@@ -17,11 +17,12 @@ data class ParsedWeChatTransaction(
 object WeChatNotificationParser {
     val EXPENSE_CATEGORIES = listOf(
         "餐饮美食", "交通出行", "购物消费", "生活日用", "娱乐休闲",
-        "医疗健康", "转账红包", "水电通讯", "住房物业", "学习教育", "其他"
+        "医疗健康", "转账红包", "水电通讯", "住房物业", "学习教育", "旅行度假",
+        "服饰美容", "家庭育儿", "宠物", "人情往来", "保险税费", "利息手续费", "经营成本", "投资亏损", "其他"
     )
-    val INCOME_CATEGORIES = listOf("微信收款", "转账红包", "退款返现", "工资奖金", "其他")
+    val INCOME_CATEGORIES = listOf("微信收款", "转账红包", "退款返现", "工资奖金", "经营收入", "兼职副业", "理财收益", "租金", "礼金", "其他")
     val genericMerchants = setOf(
-        "微信支付", "微信收款", "微信退款", "手动支出", "手动收入", "退款冲抵",
+        "支付宝", "支付宝收款", "支付通知", "微信支付", "微信收款", "微信退款", "手动支出", "手动收入", "退款冲抵",
         "订单金额", "未填写商户", "未填写来源", "未填写对象", "其他"
     )
 
@@ -74,7 +75,7 @@ object WeChatNotificationParser {
         Normalizer.normalize(input.orEmpty().take(2048), Normalizer.Form.NFKC)
             .replace('，', '、').trim()
 
-    private fun selectAmount(text: String, type: String): Long? {
+    internal fun selectAmount(text: String, type: String): Long? {
         var bestScore = -1
         var best: Long? = null
         for (match in number.findAll(text)) {
@@ -109,6 +110,9 @@ object WeChatNotificationParser {
             return when {
                 isRefund || text.contains("退款") -> "退款返现"
                 text.contains("工资") || text.contains("薪资") || text.contains("奖金") -> "工资奖金"
+                text.contains("利息") || text.contains("分红") || text.contains("收益") -> "理财收益"
+                text.contains("兼职") || text.contains("稿费") -> "兼职副业"
+                text.contains("租金") -> "租金"
                 text.contains("转账") || text.contains("红包") -> "转账红包"
                 else -> "微信收款"
             }
@@ -116,6 +120,12 @@ object WeChatNotificationParser {
 
         val target = "$merchant $text".lowercase()
         return when {
+            listOf("宠物", "猫粮", "狗粮", "兽医").any { target.contains(it) } -> "宠物"
+            listOf("奶粉", "纸尿裤", "幼儿园", "母婴").any { target.contains(it) } -> "家庭育儿"
+            listOf("酒店", "民宿", "景区", "机票", "住宿").any { target.contains(it) } -> "旅行度假"
+            listOf("手续费", "利息支出", "服务费").any { merchant.contains(it) } -> "利息手续费"
+            listOf("医保缴费", "保险费", "个税").any { target.contains(it) } -> "保险税费"
+            listOf("理发", "美甲", "美发", "美容", "服饰", "服装", "化妆").any { target.contains(it) } -> "服饰美容"
             listOf("瑞幸", "星巴克", "美团", "饿了么", "肯德基", "麦当劳", "奶茶", "霸王茶姬", "喜茶", "蜜雪", "咖啡", "餐", "饭", "面馆", "拉面", "米粉", "午饭", "午餐", "早饭", "早餐", "晚饭", "晚餐", "夜宵", "烧烤", "火锅", "外卖", "食堂", "便利店", "罗森", "全家", "7-11", "水果").any { target.contains(it) } -> "餐饮美食"
             listOf("滴滴", "打车", "地铁", "公交", "乘车码", "铁路", "12306", "高德", "曹操", "享道", "加油", "中石化", "中石油", "高速", "停车", "单车", "哈啰", "青桔").any { target.contains(it) } -> "交通出行"
             listOf("淘宝", "天猫", "京东", "拼多多", "抖音", "小红书", "得物", "唯品会", "优衣库", "超市", "盒马", "山姆", "沃尔玛", "永辉", "胖东来", "屈臣氏", "小米", "apple").any { target.contains(it) } -> "购物消费"

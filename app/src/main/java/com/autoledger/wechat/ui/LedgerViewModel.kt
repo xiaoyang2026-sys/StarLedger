@@ -1,697 +1,411 @@
 package com.autoledger.wechat.ui
 
 import android.app.Application
+import android.app.NotificationManager
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.autoledger.wechat.data.AppPrefs
-import com.autoledger.wechat.data.BackupManager
-import com.autoledger.wechat.data.CategoryBudgetEntity
-import com.autoledger.wechat.data.LedgerBookEntity
-import com.autoledger.wechat.data.LedgerDatabase
-import com.autoledger.wechat.data.MerchantRuleEntity
-import com.autoledger.wechat.data.SubscriptionEntity
-import com.autoledger.wechat.data.TransactionEntity
-import com.autoledger.wechat.data.TransactionSource
-import com.autoledger.wechat.data.TransactionType
-import com.autoledger.wechat.service.WeChatNotificationListenerService
+import androidx.room.withTransaction
+import com.autoledger.wechat.data.*
+import com.autoledger.wechat.parser.WeChatNotificationParser
+import com.autoledger.wechat.service.WeChatPayAccessibilityService
 import com.autoledger.wechat.widget.LedgerWidgetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.util.UUID
 
-data class MonthKey(val year: Int, val month: Int) { // month: 1..12
-    fun previous(): MonthKey = if (month == 1) MonthKey(year - 1, 12) else MonthKey(year, month - 1)
-    fun next(): MonthKey = if (month == 12) MonthKey(year + 1, 1) else MonthKey(year, month + 1)
-    fun label(): String = "${year}年${month}月"
-    fun shortLabel(): String = "${month}月"
-
-    fun minusMonths(n: Int): MonthKey {
-        var cur = this
-        repeat(n) { cur = cur.previous() }
-        return cur
-    }
-
-    fun daysInMonth(): Int {
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month - 1)
-            set(Calendar.DAY_OF_MONTH, 1)
-        }
-        return cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-    }
-
-    fun rangeMillis(): Pair<Long, Long> {
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month - 1)
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val start = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        val end = cal.timeInMillis
-        return start to end
-    }
+data class EditorSession(val original: TransactionEntity?, val seed: TransactionEntity, val key: String = UUID.randomUUID().toString())
+data class Feedback(val text: String, val undo: TransactionEntity? = null)
+enum class LedgerFile { BACKUP, CSV, RESTORE, STATEMENT }
+sealed interface Preview {
+    data class Restore(val plan: RestorePlan) : Preview
+    data class Bills(val preview: ImportPreview, val bookName: String) : Preview
 }
 
-data class CategoryStat(
-    val category: String,
-    val amount: Double,
-    val ratio: Float,
-    val count: Int,
-    val subBudget: Double = 0.0
-)
-
-data class DailyExpensePoint(
-    val dayOfMonth: Int,
-    val amount: Double,
-    val count: Int
-)
-
-data class MerchantRank(
-    val merchant: String,
-    val amount: Double,
-    val count: Int
-)
-
-data class MonthTrendPoint(
-    val month: MonthKey,
-    val expense: Double,
-    val income: Double
-)
-
-data class SubscriptionUiItem(
-    val entity: SubscriptionEntity,
-    val daysUntilDue: Int
-)
-
-data class MonthlyUiState(
-    val activeLedger: LedgerBookEntity,
-    val ledgers: List<LedgerBookEntity>,
-    val month: MonthKey,
-    val transactions: List<TransactionEntity>,
-    val filteredTransactions: List<TransactionEntity>,
-    val searchQuery: String,
-    val totalExpense: Double, // net expense (EXPENSE - REFUND)
-    val totalRefund: Double,
-    val totalIncome: Double,
-    val monthlyBudget: Double,
-    val remainingBudget: Double,
-    val remainingDaysInMonth: Int,
-    val expenseStats: List<CategoryStat>,
-    val dailyExpenses: List<DailyExpensePoint>,
-    val topMerchants: List<MerchantRank>,
-    val sixMonthTrend: List<MonthTrendPoint>,
-    val categoryBudgets: Map<String, Double>
+private data class Selection(
+    val id: Long,
+    val month: YearMonth = YearMonth.now(),
+    val today: LocalDate = LocalDate.now(),
+    val zone: ZoneId = ZoneId.systemDefault()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class LedgerViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val db = LedgerDatabase.getInstance(application)
+class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val db = LedgerDatabase.getInstance(app)
     private val dao = db.transactionDao()
-    private val bookDao = db.ledgerBookDao()
-    private val ruleDao = db.merchantRuleDao()
-    private val catBudgetDao = db.categoryBudgetDao()
-    private val subDao = db.subscriptionDao()
+    private val books = db.ledgerBookDao()
+    private val writer = LedgerWriter(db)
+    private val selection = MutableStateFlow(Selection(AppPrefs.getActiveLedgerId(app)))
+    private val selectedId = selection.map { it.id }.distinctUntilChanged()
+    private val messages = Channel<Feedback>(Channel.BUFFERED)
+    val feedback = messages.receiveAsFlow()
+    private val started = SharingStarted.WhileSubscribed(5000)
 
-    private val _selectedMonth = MutableStateFlow(currentMonthKey())
-    val selectedMonth: StateFlow<MonthKey> = _selectedMonth.asStateFlow()
+    var themeMode by mutableStateOf(AppPrefs.getThemeMode(app))
+        private set
+    var privacyLock by mutableStateOf(AppPrefs.isBiometricLockEnabled(app))
+        private set
+    var hidden by mutableStateOf(AppPrefs.hideAmounts(app))
+        private set
+    var automation by mutableStateOf(AppPrefs.automationEnabled(app))
+        private set
+    var sources by mutableStateOf(AppPrefs.sources(app))
+        private set
+    var editor by mutableStateOf<EditorSession?>(null)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    var fileBusy by mutableStateOf(false)
+        private set
+    var preview by mutableStateOf<Preview?>(null)
+        private set
 
-    private val _activeLedgerId = MutableStateFlow(AppPrefs.getActiveLedgerId(application))
-    val activeLedgerId: StateFlow<Long> = _activeLedgerId.asStateFlow()
-
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
-
-    private val _themeMode = MutableStateFlow(AppPrefs.getThemeMode(application))
-    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
-
-    private val _biometricLockEnabled = MutableStateFlow(AppPrefs.isBiometricLockEnabled(application))
-    val biometricLockEnabled: StateFlow<Boolean> = _biometricLockEnabled.asStateFlow()
-
-    private val _expenseCategories = MutableStateFlow(AppPrefs.getAllExpenseCategories(application))
-    val expenseCategories: StateFlow<List<String>> = _expenseCategories.asStateFlow()
-
-    private val _incomeCategories = MutableStateFlow(AppPrefs.getAllIncomeCategories(application))
-    val incomeCategories: StateFlow<List<String>> = _incomeCategories.asStateFlow()
-
-    private val _editingTransaction = MutableStateFlow<TransactionEntity?>(null)
-    val editingTransaction: StateFlow<TransactionEntity?> = _editingTransaction.asStateFlow()
-
-    private val _isCreatingNew = MutableStateFlow(false)
-    val isCreatingNew: StateFlow<Boolean> = _isCreatingNew.asStateFlow()
-
-    val ledgers: StateFlow<List<LedgerBookEntity>> = bookDao.observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), listOf(LedgerBookEntity(1L, "默认账本")))
-
-    val merchantRules: StateFlow<List<MerchantRuleEntity>> = ruleDao.observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val subscriptions: StateFlow<List<SubscriptionUiItem>> = subDao.observeAll()
-        .combine(MutableStateFlow(Unit)) { list, _ ->
-            list.map { sub ->
-                SubscriptionUiItem(sub, computeDaysUntilBilling(sub.billingDay))
-            }.sortedBy { if (it.entity.enabled) it.daysUntilDue else 999 }
+    val ledgers = books.observeAll().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val custom = db.categoryDao().observeAll().stateIn(viewModelScope, started, emptyList())
+    val rules = selectedId.flatMapLatest { db.merchantRuleDao().observe(it) }
+        .stateIn(viewModelScope, started, emptyList())
+    val pending = selectedId.flatMapLatest { dao.pending(it) }
+        .stateIn(viewModelScope, started, emptyList())
+    val accounts = selectedId.flatMapLatest { id ->
+        combine(db.accountDao().observe(id), db.accountDao().changes(id)) { saved, deltas ->
+            Accounts.resolve(id, saved, deltas)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, started, emptyList())
 
-    private val sixMonthTransactionsFlow = combine(_activeLedgerId, _selectedMonth) { ledgerId, month ->
-        ledgerId to month
-    }.flatMapLatest { (ledgerId, month) ->
-        val startMonth = month.minusMonths(5)
-        val start = startMonth.rangeMillis().first
-        val end = month.rangeMillis().second
-        dao.observeByLedgerAndRange(ledgerId, start, end)
-    }
+    val bills = selection.map { it.id to it.today }.distinctUntilChanged().flatMapLatest { (id, today) ->
+        combine(db.subscriptionDao().observe(id), dao.observeBilled(id)) { rows, paid ->
+            val periods = paid.toSet()
+            rows.map { it.upcoming(today, periods) }
+                .sortedWith(compareBy<UpcomingBill> { !it.subscription.enabled }.thenBy { it.daysAway })
+        }
+    }.stateIn(viewModelScope, started, emptyList())
 
-    private val activeCategoryBudgetsFlow = _activeLedgerId.flatMapLatest { ledgerId ->
-        catBudgetDao.observeByLedger(ledgerId)
-    }
+    val report = selection.flatMapLatest { selected ->
+        val id = selected.id
+        val month = selected.month
+        val start = month.startMillis(selected.zone)
+        val end = month.plusMonths(1).startMillis(selected.zone)
+        fun previous(n: Long) = month.minusMonths(n).startMillis(selected.zone)
+        combine(
+            ledgers.map { all -> all.find { it.id == id } }.filterNotNull().distinctUntilChanged(),
+            dao.observeMonth(id, start, end),
+            dao.observePast(id, previous(5), previous(4), previous(3), previous(2), previous(1), start),
+            db.categoryBudgetDao().observeByLedger(id)
+        ) { book, rows, past, limits ->
+            MonthReport.build(book, month, selected.today, rows, past, limits, selected.zone)
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, started, null)
+
+    private val filters = MutableStateFlow<SearchFilter?>(null)
+    val search = filters.asStateFlow()
+    val matches = combine(filters, selection) { filter, selected -> filter to selected }
+        .flatMapLatest { (filter, selected) ->
+            if (filter == null) return@flatMapLatest flowOf(null)
+            val id = selected.id
+            val zone = selected.zone
+            val start = filter.day?.startMillis(zone) ?: filter.month?.startMillis(zone) ?: 0L
+            val end = filter.day?.plusDays(1)?.startMillis(zone)
+                ?: filter.month?.plusMonths(1)?.startMillis(zone) ?: Long.MAX_VALUE
+            val term = filter.term.trim()
+            val amount = Money.parse(term) ?: -1L
+            with(filter) {
+                combine(
+                    dao.search(id, start, end, type, source, category, merchant, account, review, term, amount, limit),
+                    dao.searchTotals(id, start, end, type, source, category, merchant, account, review, term, amount)
+                ) { rows, totals -> SearchResult(filter, rows.byDay(zone), totals) }
+            }
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, started, null)
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (bookDao.getById(1L) == null) {
-                bookDao.insert(LedgerBookEntity(id = 1L, name = "默认账本", monthlyBudget = 0.0))
-            }
-            val legacyBudget = AppPrefs.consumeLegacyBudget(getApplication())
-            if (legacyBudget != null) {
-                bookDao.getById(1L)?.let { defaultBook ->
-                    if (defaultBook.monthlyBudget <= 0.0) {
-                        bookDao.update(defaultBook.copy(monthlyBudget = legacyBudget))
-                    }
+        runAction {
+            val id = selection.value.id
+            if (books.getById(id) == null && selection.value.id == id) selectBook(1L)
+            val legacy = AppPrefs.legacyBudgetFen(app)
+            if (legacy > 0) {
+                db.withTransaction {
+                    if (books.getById(1L)?.budgetFen == 0L) books.setBudget(1L, legacy)
                 }
+                AppPrefs.markBudgetMigrated(app)
             }
-            LedgerWidgetProvider.requestUpdate(getApplication())
+            widget()
         }
     }
 
-    val monthlyState: StateFlow<MonthlyUiState> = combine(
-        _selectedMonth,
-        _activeLedgerId,
-        ledgers,
-        sixMonthTransactionsFlow,
-        activeCategoryBudgetsFlow,
-        _searchQuery
-    ) { arr ->
-        val monthKey = arr[0] as MonthKey
-        val activeId = arr[1] as Long
-        @Suppress("UNCHECKED_CAST")
-        val allLedgers = arr[2] as List<LedgerBookEntity>
-        @Suppress("UNCHECKED_CAST")
-        val sixMonthTxs = arr[3] as List<TransactionEntity>
-        @Suppress("UNCHECKED_CAST")
-        val catBudgetList = arr[4] as List<CategoryBudgetEntity>
-        val query = arr[5] as String
+    private fun widget() = LedgerWidgetProvider.requestUpdate(app)
+    fun show(text: String) { messages.trySend(Feedback(text)) }
 
-        val activeLedger = allLedgers.firstOrNull { it.id == activeId }
-            ?: allLedgers.firstOrNull()
-            ?: LedgerBookEntity(1L, "默认账本")
-
-        val (monthStart, monthEnd) = monthKey.rangeMillis()
-        val list = sixMonthTxs.filter { it.timestamp in monthStart until monthEnd }
-        val budgetMap = catBudgetList.associate { it.category to it.limitAmount }
-
-        val grossExpense = list.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
-        val totalRefund = list.filter { it.type == TransactionType.REFUND }.sumOf { it.amount }
-        val totalExpense = (grossExpense - totalRefund).coerceAtLeast(0.0)
-        val totalIncome = list.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
-
-        // Per-category net expense (EXPENSE - REFUND)
-        val catNetMap = linkedMapOf<String, Pair<Double, Int>>()
-        for (tx in list) {
-            when (tx.type) {
-                TransactionType.EXPENSE -> {
-                    val (sum, cnt) = catNetMap[tx.category] ?: (0.0 to 0)
-                    catNetMap[tx.category] = (sum + tx.amount) to (cnt + 1)
-                }
-                TransactionType.REFUND -> {
-                    val (sum, cnt) = catNetMap[tx.category] ?: (0.0 to 0)
-                    catNetMap[tx.category] = (sum - tx.amount) to cnt
-                }
+    private fun runAction(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                show("操作未完成，请重试")
             }
         }
-        val stats = catNetMap.entries
-            .map { (cat, pair) ->
-                val net = pair.first.coerceAtLeast(0.0)
-                CategoryStat(
-                    category = cat,
-                    amount = net,
-                    ratio = if (totalExpense > 0) (net / totalExpense).toFloat() else 0f,
-                    count = pair.second,
-                    subBudget = budgetMap[cat] ?: 0.0
-                )
-            }
-            .filter { it.amount > 0.0 || it.subBudget > 0.0 }
-            .sortedByDescending { it.amount }
-
-        // Top 10 merchants ("吞金兽"排行榜)
-        val merchantMap = linkedMapOf<String, Pair<Double, Int>>()
-        for (tx in list) {
-            when (tx.type) {
-                TransactionType.EXPENSE -> {
-                    val (sum, cnt) = merchantMap[tx.merchant] ?: (0.0 to 0)
-                    merchantMap[tx.merchant] = (sum + tx.amount) to (cnt + 1)
-                }
-                TransactionType.REFUND -> {
-                    val (sum, cnt) = merchantMap[tx.merchant] ?: (0.0 to 0)
-                    merchantMap[tx.merchant] = (sum - tx.amount) to cnt
-                }
-            }
-        }
-        val topMerchants = merchantMap.entries
-            .map { (m, pair) -> MerchantRank(m, pair.first.coerceAtLeast(0.0), pair.second) }
-            .filter { it.amount > 0.0 }
-            .sortedByDescending { it.amount }
-            .take(10)
-
-        // Daily expenses
-        val daysCount = monthKey.daysInMonth()
-        val cal = Calendar.getInstance()
-        val dayBuckets = Array(daysCount + 1) { 0.0 to 0 }
-        for (tx in list) {
-            cal.timeInMillis = tx.timestamp
-            val day = cal.get(Calendar.DAY_OF_MONTH)
-            if (day in 1..daysCount) {
-                val (prevSum, prevCnt) = dayBuckets[day]
-                when (tx.type) {
-                    TransactionType.EXPENSE -> dayBuckets[day] = (prevSum + tx.amount) to (prevCnt + 1)
-                    TransactionType.REFUND -> dayBuckets[day] = (prevSum - tx.amount) to prevCnt
-                }
-            }
-        }
-        val dailyExpenses = (1..daysCount).map { day ->
-            DailyExpensePoint(day, dayBuckets[day].first.coerceAtLeast(0.0), dayBuckets[day].second)
-        }
-
-        // 6-Month trend
-        val sixMonthTrend = (5 downTo 0).map { offset ->
-            val mk = monthKey.minusMonths(offset)
-            val (s, e) = mk.rangeMillis()
-            val mList = sixMonthTxs.filter { it.timestamp in s until e }
-            val mExp = (mList.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount } -
-                mList.filter { it.type == TransactionType.REFUND }.sumOf { it.amount }).coerceAtLeast(0.0)
-            val mInc = mList.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
-            MonthTrendPoint(mk, mExp, mInc)
-        }
-
-        val q = query.trim().lowercase()
-        val filtered = if (q.isEmpty()) {
-            list
-        } else {
-            list.filter { tx ->
-                tx.merchant.lowercase().contains(q) ||
-                    tx.category.lowercase().contains(q) ||
-                    tx.note.lowercase().contains(q)
-            }
-        }
-
-        val nowCal = Calendar.getInstance()
-        val isCurrentMonth = nowCal.get(Calendar.YEAR) == monthKey.year &&
-            (nowCal.get(Calendar.MONTH) + 1) == monthKey.month
-        val remainingDays = if (isCurrentMonth) {
-            (daysCount - nowCal.get(Calendar.DAY_OF_MONTH) + 1).coerceAtLeast(1)
-        } else {
-            daysCount
-        }
-
-        MonthlyUiState(
-            activeLedger = activeLedger,
-            ledgers = allLedgers,
-            month = monthKey,
-            transactions = list,
-            filteredTransactions = filtered,
-            searchQuery = query,
-            totalExpense = totalExpense,
-            totalRefund = totalRefund,
-            totalIncome = totalIncome,
-            monthlyBudget = activeLedger.monthlyBudget,
-            remainingBudget = activeLedger.monthlyBudget - totalExpense,
-            remainingDaysInMonth = remainingDays,
-            expenseStats = stats,
-            dailyExpenses = dailyExpenses,
-            topMerchants = topMerchants,
-            sixMonthTrend = sixMonthTrend,
-            categoryBudgets = budgetMap
-        )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = MonthlyUiState(
-            activeLedger = LedgerBookEntity(1L, "默认账本"),
-            ledgers = listOf(LedgerBookEntity(1L, "默认账本")),
-            month = currentMonthKey(),
-            transactions = emptyList(),
-            filteredTransactions = emptyList(),
-            searchQuery = "",
-            totalExpense = 0.0,
-            totalRefund = 0.0,
-            totalIncome = 0.0,
-            monthlyBudget = 0.0,
-            remainingBudget = 0.0,
-            remainingDaysInMonth = 1,
-            expenseStats = emptyList(),
-            dailyExpenses = emptyList(),
-            topMerchants = emptyList(),
-            sixMonthTrend = emptyList(),
-            categoryBudgets = emptyMap()
-        )
-    )
-
-    fun selectLedger(ledgerId: Long) {
-        AppPrefs.setActiveLedgerId(getApplication(), ledgerId)
-        _activeLedgerId.value = ledgerId
-        LedgerWidgetProvider.requestUpdate(getApplication())
     }
 
-    fun createLedger(name: String, budget: Double = 0.0) {
+    fun refreshDate() {
+        val today = LocalDate.now()
+        selection.update {
+            val month = if (it.month == YearMonth.from(it.today)) YearMonth.from(today) else it.month
+            it.copy(today = today, month = month, zone = ZoneId.systemDefault())
+        }
+    }
+
+    fun selectMonth(month: YearMonth) {
+        if (month.year in 1970..9998) selection.update { it.copy(month = month) }
+    }
+
+    fun filter(value: SearchFilter?) { filters.value = value }
+
+    fun selectBook(id: Long) {
+        if (id != selection.value.id) {
+            filters.value = null
+            WeChatPayAccessibilityService.clearPending()
+        }
+        AppPrefs.setActiveLedgerId(app, id)
+        selection.update { it.copy(id = id) }
+        widget()
+    }
+
+    fun saveBook(book: LedgerBookEntity?, name: String, budget: Long) = runAction {
         val clean = name.trim()
-        if (clean.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val id = bookDao.insert(LedgerBookEntity(name = clean, monthlyBudget = budget.coerceAtLeast(0.0)))
-            AppPrefs.setActiveLedgerId(getApplication(), id)
-            _activeLedgerId.value = id
-            LedgerWidgetProvider.requestUpdate(getApplication())
-        }
-    }
-
-    fun deleteLedger(book: LedgerBookEntity) {
-        if (book.id == 1L) return
-        viewModelScope.launch(Dispatchers.IO) {
-            dao.deleteByLedger(book.id)
-            bookDao.delete(book)
-            if (_activeLedgerId.value == book.id) {
-                AppPrefs.setActiveLedgerId(getApplication(), 1L)
-                _activeLedgerId.value = 1L
-            }
-            LedgerWidgetProvider.requestUpdate(getApplication())
-        }
-    }
-
-    fun setMonthlyBudget(amount: Double) {
-        val safe = amount.coerceAtLeast(0.0)
-        viewModelScope.launch(Dispatchers.IO) {
-            val active = bookDao.getById(_activeLedgerId.value) ?: return@launch
-            bookDao.update(active.copy(monthlyBudget = safe))
-            LedgerWidgetProvider.requestUpdate(getApplication())
-        }
-    }
-
-    fun setCategoryBudget(category: String, limitAmount: Double) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val ledgerId = _activeLedgerId.value
-            if (limitAmount <= 0.0) {
-                catBudgetDao.delete(ledgerId, category)
-            } else {
-                catBudgetDao.upsert(CategoryBudgetEntity(ledgerId, category, limitAmount))
+        if (clean.isBlank() || budget !in 0..Money.MAX_FEN) return@runAction
+        val target = db.withTransaction {
+            if (books.getAllOnce().any { it.name == clean && it.id != book?.id }) return@withTransaction null
+            if (book == null) books.insert(LedgerBookEntity(name = clean, budgetFen = budget)) else {
+                books.rename(book.id, clean)
+                books.setBudget(book.id, budget)
+                book.id
             }
         }
+        if (target == null) show("已有同名账本") else if (book == null) selectBook(target) else widget()
     }
 
-    fun addCustomCategory(name: String, isIncome: Boolean) {
-        val clean = name.trim()
-        if (clean.isEmpty()) return
-        val ctx = getApplication<Application>()
-        if (isIncome) {
-            val updated = AppPrefs.getCustomIncomeCategories(ctx) + clean
-            AppPrefs.setCustomIncomeCategories(ctx, updated)
-            _incomeCategories.value = AppPrefs.getAllIncomeCategories(ctx)
-        } else {
-            val updated = AppPrefs.getCustomExpenseCategories(ctx) + clean
-            AppPrefs.setCustomExpenseCategories(ctx, updated)
-            _expenseCategories.value = AppPrefs.getAllExpenseCategories(ctx)
-        }
+    fun deleteBook(book: LedgerBookEntity) = runAction {
+        if (book.id == 1L) return@runAction
+        if (book.id == selection.value.id) selectBook(1)
+        books.delete(book)
+        show("已删除账本")
     }
 
-    fun removeCustomCategory(name: String, isIncome: Boolean) {
-        val ctx = getApplication<Application>()
-        if (isIncome) {
-            val updated = AppPrefs.getCustomIncomeCategories(ctx).filterNot { it == name }
-            AppPrefs.setCustomIncomeCategories(ctx, updated)
-            _incomeCategories.value = AppPrefs.getAllIncomeCategories(ctx)
-        } else {
-            val updated = AppPrefs.getCustomExpenseCategories(ctx).filterNot { it == name }
-            AppPrefs.setCustomExpenseCategories(ctx, updated)
-            _expenseCategories.value = AppPrefs.getAllExpenseCategories(ctx)
-        }
+    fun budget(book: Long, category: String?, amount: Long) = runAction {
+        require(amount in 0..Money.MAX_FEN)
+        if (category == null) {
+            books.setBudget(book, amount)
+            widget()
+        } else if (amount == 0L) db.categoryBudgetDao().delete(book, category)
+        else db.categoryBudgetDao().upsert(CategoryBudgetEntity(book, category, amount))
     }
 
-    fun setThemeMode(mode: String) {
-        AppPrefs.setThemeMode(getApplication(), mode)
-        _themeMode.value = mode
+    fun addCategory(direction: String, name: String) = runAction {
+        if (name.isNotBlank()) db.categoryDao().insert(listOf(CustomCategory(direction, name.trim())))
     }
 
-    fun setBiometricLockEnabled(enabled: Boolean) {
-        AppPrefs.setBiometricLockEnabled(getApplication(), enabled)
-        _biometricLockEnabled.value = enabled
+    fun removeCategory(category: CustomCategory) = runAction { db.categoryDao().delete(category) }
+    fun forget(rule: MerchantRuleEntity) = runAction { db.merchantRuleDao().delete(rule) }
+    fun saveAccount(account: AccountEntity) = runAction {
+        require(account.name.isNotBlank() && account.openingFen in -Money.MAX_FEN..Money.MAX_FEN)
+        db.accountDao().save(account)
     }
 
-    fun deleteMerchantRule(rule: MerchantRuleEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            ruleDao.delete(rule)
-        }
+    fun saveBill(bill: SubscriptionEntity) = runAction {
+        require(bill.amountFen in 1..Money.MAX_FEN && bill.billingDay in 1..31 && bill.name.isNotBlank())
+        if (bill.id == 0L) db.subscriptionDao().insert(bill) else db.subscriptionDao().update(bill)
     }
 
-    fun saveSubscription(name: String, amount: Double, billingDay: Int, category: String) {
-        val clean = name.trim()
-        if (clean.isEmpty() || amount <= 0.0) return
-        viewModelScope.launch(Dispatchers.IO) {
-            subDao.insert(
-                SubscriptionEntity(
-                    name = clean,
-                    amount = amount,
-                    billingDay = billingDay.coerceIn(1, 31),
-                    category = category,
-                    enabled = true
-                )
-            )
-        }
+    fun deleteBill(bill: SubscriptionEntity) = runAction { db.subscriptionDao().delete(bill) }
+
+    fun recordBill(bill: SubscriptionEntity) = runAction {
+        val month = YearMonth.now()
+        if (writer.recordBill(bill, month)) {
+            widget()
+            show("已记入 ${month.monthValue} 月账单")
+        } else show("本期已记录或订阅已停用")
     }
 
-    fun deleteSubscription(sub: SubscriptionEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            subDao.delete(sub)
-        }
-    }
-
-    fun recordSubscriptionNow(sub: SubscriptionEntity, onDone: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            dao.insert(
-                TransactionEntity(
-                    amount = sub.amount,
-                    type = TransactionType.EXPENSE,
-                    category = sub.category,
-                    merchant = sub.name,
-                    note = "周期订阅扣费",
-                    source = TransactionSource.SUBSCRIPTION,
-                    timestamp = System.currentTimeMillis(),
-                    ledgerId = _activeLedgerId.value
-                )
-            )
-            LedgerWidgetProvider.requestUpdate(getApplication())
-            onDone("已将「${sub.name}」¥${String.format(Locale.CHINA, "%.2f", sub.amount)} 记入当前账本")
-        }
-    }
-
-    fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
-    }
-
-    fun previousMonth() {
-        _selectedMonth.value = _selectedMonth.value.previous()
-    }
-
-    fun nextMonth() {
-        _selectedMonth.value = _selectedMonth.value.next()
-    }
-
-    fun openCreateSheet() {
-        _editingTransaction.value = null
-        _isCreatingNew.value = true
-    }
-
-    fun openEditSheet(transaction: TransactionEntity) {
-        _isCreatingNew.value = false
-        _editingTransaction.value = transaction
-    }
-
-    fun openEditById(id: Long) {
-        if (id <= 0L) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val found = dao.getById(id) ?: return@launch
-            val cal = Calendar.getInstance().apply { timeInMillis = found.timestamp }
-            _activeLedgerId.value = found.ledgerId
-            _selectedMonth.value = MonthKey(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
-            _isCreatingNew.value = false
-            _editingTransaction.value = found
-        }
-    }
-
-    fun dismissSheet() {
-        _isCreatingNew.value = false
-        _editingTransaction.value = null
-    }
-
-    fun saveTransaction(
-        existing: TransactionEntity?,
-        amount: Double,
-        type: String,
-        category: String,
-        merchant: String,
-        note: String
+    fun create(
+        date: LocalDate? = null,
+        template: TransactionEntity? = null,
+        account: String = Accounts.CASH,
+        transfer: Boolean = false,
+        offset: Boolean = false
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val cleanMerchant = merchant.trim().ifBlank {
-                when (type) {
-                    TransactionType.INCOME -> "手动收入"
-                    TransactionType.REFUND -> "退款冲抵"
-                    else -> "手动支出"
+        val selected = selection.value
+        val day = date ?: selected.month.atDay(selected.today.dayOfMonth.coerceAtMost(selected.month.lengthOfMonth()))
+        val stamp = day.atTime(LocalTime.now()).atZone(selected.zone).toInstant().toEpochMilli()
+        val type = when {
+            offset -> TransactionType.REFUND
+            transfer -> TransactionType.TRANSFER
+            else -> template?.type ?: TransactionType.EXPENSE
+        }
+        val seed = TransactionEntity(
+            ledgerId = selected.id, amountFen = template?.amountFen ?: 0, type = type,
+            category = template?.category ?: if (transfer) "账户互转" else WeChatNotificationParser.EXPENSE_CATEGORIES.first(),
+            merchant = if (template?.merchant in WeChatNotificationParser.genericMerchants) "" else template?.merchant.orEmpty(),
+            note = if (offset) "" else template?.note.orEmpty(), timestamp = stamp,
+            accountId = template?.accountId ?: account,
+            toAccountId = if (type == TransactionType.TRANSFER) {
+                template?.toAccountId ?: if (account == Accounts.BANK) Accounts.WECHAT else Accounts.BANK
+            } else null
+        )
+        editor = EditorSession(null, seed)
+    }
+
+    fun edit(row: TransactionEntity) { editor = EditorSession(row, row) }
+
+    fun openEditById(id: Long) = runAction {
+        val row = dao.getById(id) ?: return@runAction show("这笔账单已移除")
+        selectBook(row.ledgerId)
+        selectMonth(YearMonth.from(row.timestamp.localDate()))
+        edit(row)
+    }
+
+    fun dismissEditor() { if (!saving) editor = null }
+
+    fun save(row: TransactionEntity, remember: Boolean, again: Boolean) {
+        if (saving || editor?.seed?.uid != row.uid) return
+        saving = true
+        runAction {
+            try {
+                val saved = writer.save(row, remember)
+                if (saved.ledgerId == selection.value.id) selectMonth(YearMonth.from(saved.timestamp.localDate()))
+                if (editor?.seed?.uid == row.uid) {
+                    editor = null
+                    if (again) create(saved.timestamp.localDate(), account = saved.accountId)
+                }
+                widget()
+                app.getSystemService(NotificationManager::class.java).cancel(saved.id.toInt())
+                if (!again) show(if (row.id == 0L || row.pending) "已记入账本" else "账单已更新")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    fun delete(row: TransactionEntity) = runAction {
+        val removed = writer.remove(row) ?: return@runAction
+        if (editor?.original?.uid == row.uid) editor = null
+        app.getSystemService(NotificationManager::class.java).cancel(row.id.toInt())
+        widget()
+        messages.send(Feedback(if (removed.pending) "已忽略此通知" else "已删除这笔账单", removed))
+    }
+
+    fun undo(row: TransactionEntity) = runAction {
+        if (writer.undo(row)) widget() else show("原账本已删除或这笔记录已存在")
+    }
+
+    fun changeTheme(mode: String) {
+        themeMode = mode
+        AppPrefs.setThemeMode(app, mode)
+    }
+
+    fun setLock(enabled: Boolean) {
+        privacyLock = enabled
+        AppPrefs.setBiometricLockEnabled(app, enabled)
+        if (enabled) app.getSystemService(NotificationManager::class.java).cancelAll()
+        widget()
+    }
+
+    fun toggleHidden() {
+        hidden = !hidden
+        AppPrefs.setHideAmounts(app, hidden)
+        if (hidden) app.getSystemService(NotificationManager::class.java).cancelAll()
+        widget()
+    }
+
+    fun toggleAutomation(enabled: Boolean) {
+        automation = enabled
+        AppPrefs.setAutomationEnabled(app, enabled)
+        if (!enabled) WeChatPayAccessibilityService.clearPending()
+    }
+
+    fun source(pkg: String, enabled: Boolean) {
+        sources = if (enabled) sources + pkg else sources - pkg
+        AppPrefs.setSources(app, sources)
+        if (!enabled) WeChatPayAccessibilityService.clearPending()
+    }
+
+    fun previewExample() {
+        val tx = WeChatNotificationParser.parse("微信支付", "向瑞幸咖啡付款15.90元") ?: return
+        val sample = TransactionEntity(
+            ledgerId = selection.value.id, merchant = tx.merchant, amountFen = tx.amountFen,
+            category = tx.category, accountId = Accounts.WECHAT, note = "模拟微信通知"
+        )
+        create(LocalDate.now(), sample)
+    }
+
+    private fun fileAction(block: suspend () -> Unit) {
+        if (fileBusy) return
+        fileBusy = true
+        runAction {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                show("文件处理失败，请检查格式、内容和存储权限")
+            } finally {
+                fileBusy = false
+            }
+        }
+    }
+
+    fun handleFile(uri: Uri, kind: LedgerFile, target: LedgerBookEntity) = fileAction {
+        val result = withContext(Dispatchers.IO) {
+            val resolver = app.contentResolver
+            when (kind) {
+                LedgerFile.CSV, LedgerFile.BACKUP -> {
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { writer ->
+                        if (kind == LedgerFile.CSV) BackupManager.exportCsv(db, writer)
+                        else writer.write(BackupManager.exportJson(db))
+                    }
+                    null
+                }
+                LedgerFile.RESTORE -> {
+                    val bytes = requireNotNull(resolver.openInputStream(uri)).use { it.readLedgerFile(48 * 1024 * 1024) }
+                    val archive = BackupCodec.decode(bytes.toString(Charsets.UTF_8))
+                    Preview.Restore(BackupManager.preview(db, archive))
+                }
+                LedgerFile.STATEMENT -> {
+                    val bytes = requireNotNull(resolver.openInputStream(uri)).use { it.readLedgerFile() }
+                    val file = StatementImport.parse(StatementFile.read(bytes), target.id)
+                    Preview.Bills(StatementImport.preview(db, file), target.name)
                 }
             }
-            if (existing == null) {
-                dao.insert(
-                    TransactionEntity(
-                        amount = amount,
-                        type = type,
-                        category = category,
-                        merchant = cleanMerchant,
-                        note = note.trim(),
-                        source = TransactionSource.MANUAL,
-                        timestamp = System.currentTimeMillis(),
-                        ledgerId = _activeLedgerId.value
-                    )
-                )
-            } else {
-                dao.update(
-                    existing.copy(
-                        amount = amount,
-                        type = type,
-                        category = category,
-                        merchant = cleanMerchant,
-                        note = note.trim()
-                    )
-                )
-            }
-
-            // Smart Merchant Memory Learning: remember merchant -> category for non-generic merchants
-            val genericNames = setOf("微信支付", "微信收款", "微信退款", "手动支出", "手动收入", "退款冲抵", "订单金额")
-            if (cleanMerchant !in genericNames && cleanMerchant.length >= 2) {
-                ruleDao.upsert(MerchantRuleEntity(merchant = cleanMerchant, category = category))
-            }
-
-            LedgerWidgetProvider.requestUpdate(getApplication())
         }
-        dismissSheet()
+        if (result == null) show(if (kind == LedgerFile.CSV) "已导出全部账单" else "已保存全部账本备份")
+        else preview = result
     }
 
-    fun deleteTransaction(transaction: TransactionEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            dao.delete(transaction)
-            LedgerWidgetProvider.requestUpdate(getApplication())
-        }
-        dismissSheet()
-    }
+    fun cancelPreview() { if (!fileBusy) preview = null }
 
-    fun simulateWeChatPayment(onResult: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val samples = listOf(
-                "微信支付" to "微信支付凭证：向瑞幸咖啡付款15.90元",
-                "微信支付" to "微信支付凭证：向美团外卖付款32.50元",
-                "微信支付" to "微信支付凭证：向滴滴出行付款24.00元",
-                "微信收款助手" to "收款到账66.60元"
-            )
-            val (title, text) = samples.random()
-            val saved = WeChatNotificationListenerService.processWeChatNotification(
-                getApplication(),
-                title,
-                text
-            )
-            if (saved != null) {
-                onResult("模拟入账成功：${saved.category} ¥${String.format(Locale.CHINA, "%.2f", saved.amount)}")
-            } else {
-                onResult("15秒内重复通知已自动去重，请稍后再试")
+    fun confirmImport(includePossible: Boolean) {
+        val data = preview ?: return
+        fileAction {
+            val count = withContext(Dispatchers.IO) {
+                when (data) {
+                    is Preview.Restore -> BackupManager.restore(db, data.plan.archive).newRows.size
+                    is Preview.Bills -> StatementImport.save(db, data.preview.file, includePossible)
+                }
             }
+            preview = null
+            widget()
+            show("导入完成，新增 $count 笔")
         }
-    }
-
-    suspend fun buildCsvContent(): String {
-        val all = dao.getAllOnce()
-        val books = bookDao.getAllOnce().associateBy { it.id }
-        val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
-        val sb = StringBuilder()
-        sb.append('\uFEFF')
-        sb.appendLine("账本,时间,类型,分类,商户,金额,来源,备注")
-        for (tx in all) {
-            val bookName = books[tx.ledgerId]?.name ?: "默认账本"
-            val timeStr = df.format(Date(tx.timestamp))
-            val typeStr = when (tx.type) {
-                TransactionType.INCOME -> "收入"
-                TransactionType.REFUND -> "退款冲抵"
-                else -> "支出"
-            }
-            val srcStr = when (tx.source) {
-                TransactionSource.WECHAT_AUTO -> "微信自动"
-                TransactionSource.SUBSCRIPTION -> "周期订阅"
-                else -> "手动记账"
-            }
-            val amountStr = String.format(Locale.CHINA, "%.2f", tx.amount)
-            sb.appendLine(
-                listOf(bookName, timeStr, typeStr, tx.category, tx.merchant, amountStr, srcStr, tx.note)
-                    .joinToString(",") { escapeCsv(it) }
-            )
-        }
-        return sb.toString()
-    }
-
-    suspend fun buildJsonBackup(): String = BackupManager.exportJson(getApplication())
-
-    suspend fun restoreJsonBackup(json: String): Int {
-        val count = BackupManager.importJson(getApplication(), json)
-        val ctx = getApplication<Application>()
-        _expenseCategories.value = AppPrefs.getAllExpenseCategories(ctx)
-        _incomeCategories.value = AppPrefs.getAllIncomeCategories(ctx)
-        LedgerWidgetProvider.requestUpdate(ctx)
-        return count
-    }
-
-    private fun escapeCsv(value: String): String {
-        val escaped = value.replace("\"", "\"\"")
-        return "\"$escaped\""
-    }
-
-    private fun computeDaysUntilBilling(billingDay: Int): Int {
-        val today = Calendar.getInstance()
-        val curDay = today.get(Calendar.DAY_OF_MONTH)
-        val maxDayThisMonth = today.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val targetThisMonth = billingDay.coerceAtMost(maxDayThisMonth)
-        return if (targetThisMonth >= curDay) {
-            targetThisMonth - curDay
-        } else {
-            val nextMonth = (today.clone() as Calendar).apply {
-                add(Calendar.MONTH, 1)
-                set(Calendar.DAY_OF_MONTH, billingDay.coerceAtMost(getActualMaximum(Calendar.DAY_OF_MONTH)))
-            }
-            val diffMillis = nextMonth.timeInMillis - today.timeInMillis
-            ((diffMillis + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
-        }
-    }
-
-    private fun currentMonthKey(): MonthKey {
-        val cal = Calendar.getInstance()
-        return MonthKey(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
     }
 }
