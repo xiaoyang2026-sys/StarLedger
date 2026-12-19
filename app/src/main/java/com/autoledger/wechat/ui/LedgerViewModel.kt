@@ -290,7 +290,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 val (prevSum, prevCnt) = dayBuckets[day]
                 when (tx.type) {
                     TransactionType.EXPENSE -> dayBuckets[day] = (prevSum + tx.amount) to (prevCnt + 1)
-                    TransactionType.REFUND -> dayBuckets[day] = (prevSum - tx.amount).coerceAtLeast(0.0) to prevCnt
+                    TransactionType.REFUND -> dayBuckets[day] = (prevSum - tx.amount) to prevCnt
                 }
             }
         }

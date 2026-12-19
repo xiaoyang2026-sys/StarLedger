@@ -48,7 +48,7 @@ interface TransactionDao {
     @Query(
         """
         SELECT * FROM transactions
-        WHERE type = :type
+        WHERE ledgerId = :ledgerId AND source = 'WECHAT_AUTO' AND type = :type
           AND ABS(amount - :amount) < 0.001
           AND timestamp >= :sinceMillis
           AND (rawNotification = :rawNotification OR merchant = :merchant)
@@ -56,6 +56,7 @@ interface TransactionDao {
         """
     )
     suspend fun findRecentDuplicate(
+        ledgerId: Long,
         type: String,
         amount: Double,
         merchant: String,
@@ -66,7 +67,7 @@ interface TransactionDao {
     @Query(
         """
         SELECT * FROM transactions
-        WHERE type = :type
+        WHERE ledgerId = :ledgerId AND source = 'WECHAT_AUTO' AND type = :type
           AND ABS(amount - :amount) < 0.001
           AND timestamp >= :sinceMillis
         ORDER BY timestamp DESC
@@ -74,6 +75,7 @@ interface TransactionDao {
         """
     )
     suspend fun findRecentByAmount(
+        ledgerId: Long,
         type: String,
         amount: Double,
         sinceMillis: Long

@@ -52,8 +52,9 @@ class WeChatNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
-        if (pkg == applicationContext.packageName) return
+        if (pkg != WECHAT_PACKAGE) return
         val notification = sbn.notification ?: return
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = notification.extras ?: Bundle.EMPTY
 
         val titleParts = linkedSetOf<String>()
@@ -82,7 +83,7 @@ class WeChatNotificationListenerService : NotificationListenerService() {
         // Extract MessagingStyle messages (used by modern WeChat conversation notifications)
         @Suppress("DEPRECATION")
         val rawMessages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        rawMessages?.forEach { item ->
+        rawMessages?.takeLast(1)?.forEach { item ->
             val bundle = item as? Bundle ?: return@forEach
             val msgText = bundle.getCharSequence("text")?.toString()?.trim()
             if (!msgText.isNullOrEmpty()) {
@@ -100,11 +101,6 @@ class WeChatNotificationListenerService : NotificationListenerService() {
 
         val title = titleParts.joinToString(" ")
         val content = contentParts.joinToString(" ")
-        val combined = "$title $content"
-
-        val isWeChatPkg = pkg == WECHAT_PACKAGE
-        val looksLikeWeChatPay = combined.contains("微信支付") || combined.contains("微信收款助手")
-        if (!isWeChatPkg && !looksLikeWeChatPay) return
 
         serviceScope.launch {
             val saved = processWeChatNotification(applicationContext, title, content, pkg)
@@ -147,8 +143,8 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             val entry = NotificationLogEntry(
                 time = time,
                 pkg = pkg,
-                title = title.ifBlank { "(空)" },
-                content = content.ifBlank { "(空)" },
+                title = if (pkg == "system") title else "微信记账服务",
+                content = if (pkg == "system") content else "已隐藏原文",
                 status = status
             )
             _recentLogs.value = (listOf(entry) + _recentLogs.value).take(20)
@@ -167,15 +163,13 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             val db = LedgerDatabase.getInstance(context)
             val dao = db.transactionDao()
             val now = System.currentTimeMillis()
+            val activeLedgerId = AppPrefs.getActiveLedgerId(context)
             val duplicate = dao.findRecentDuplicate(
+                ledgerId = activeLedgerId,
                 type = parsed.type,
                 amount = parsed.amount,
                 merchant = parsed.merchant,
                 rawNotification = raw,
-                sinceMillis = now - DEDUP_WINDOW_MS
-            ) ?: dao.findRecentByAmount(
-                type = parsed.type,
-                amount = parsed.amount,
                 sinceMillis = now - DEDUP_WINDOW_MS
             )
             if (duplicate != null) return null
@@ -194,7 +188,6 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             }
             val finalCategory = learnedCategory ?: inferredCategory
             val finalNote = if (finalMerchant != "微信支付" && finalMerchant != "微信收款") "" else parsed.note
-            val activeLedgerId = AppPrefs.getActiveLedgerId(context)
 
             val entity = TransactionEntity(
                 amount = parsed.amount,

@@ -125,7 +125,9 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         )
 
         serviceScope.launch {
-            mergeOrInsertMerchant(parsed.merchant, parsed.amount)
+            val direct = texts.any { it == "支付成功" || it == "付款成功" || it == "转账成功" || it == "支付完成" } &&
+                texts.none { it == "微信支付凭证" || it == "账单详情" }
+            mergeOrInsertMerchant(parsed.merchant, parsed.amount, direct)
         }
     }
 
@@ -156,11 +158,13 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun mergeOrInsertMerchant(merchant: String, amount: Double) {
+    private suspend fun mergeOrInsertMerchant(merchant: String, amount: Double, direct: Boolean) {
         val db = LedgerDatabase.getInstance(applicationContext)
         val dao = db.transactionDao()
         val now = System.currentTimeMillis()
+        val activeLedgerId = AppPrefs.getActiveLedgerId(applicationContext)
         val recent = dao.findRecentByAmount(
+            ledgerId = activeLedgerId,
             type = TransactionType.EXPENSE,
             amount = amount,
             sinceMillis = now - 300_000L
@@ -172,7 +176,7 @@ class WeChatPayAccessibilityService : AccessibilityService() {
             text = merchant
         )
 
-        if (recent != null) {
+        if (recent != null && (recent.merchant == merchant || recent.merchant in listOf("微信支付", "订单金额", ""))) {
             val isGenericMerchant = recent.merchant == "微信支付" ||
                 recent.merchant == "订单金额" ||
                 recent.merchant.isBlank()
@@ -191,7 +195,7 @@ class WeChatPayAccessibilityService : AccessibilityService() {
                 LedgerNotificationHelper.showRecordedNotification(applicationContext, updated)
                 LedgerWidgetProvider.requestUpdate(applicationContext)
             }
-        } else {
+        } else if (direct) {
             val entity = TransactionEntity(
                 amount = amount,
                 type = TransactionType.EXPENSE,
@@ -201,7 +205,7 @@ class WeChatPayAccessibilityService : AccessibilityService() {
                 source = TransactionSource.WECHAT_AUTO,
                 rawNotification = "支付成功页识别 | $merchant ¥$amount",
                 timestamp = now,
-                ledgerId = AppPrefs.getActiveLedgerId(applicationContext)
+                ledgerId = activeLedgerId
             )
             val id = dao.insert(entity)
             LedgerNotificationHelper.showRecordedNotification(applicationContext, entity.copy(id = id))

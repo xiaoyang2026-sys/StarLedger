@@ -1,123 +1,107 @@
 package com.autoledger.wechat.parser
 
+import com.autoledger.wechat.data.Money
 import com.autoledger.wechat.data.TransactionType
-import kotlin.math.roundToLong
+import java.text.Normalizer
 
 data class ParsedWeChatTransaction(
-    val amount: Double,
+    val amountFen: Long,
     val type: String,
     val merchant: String,
     val category: String,
-    val note: String
-)
+    val note: String = ""
+) {
+    val amount: Double get() = amountFen / 100.0
+}
 
 object WeChatNotificationParser {
-
     val EXPENSE_CATEGORIES = listOf(
-        "餐饮美食", "交通出行", "购物消费", "生活日用",
-        "娱乐休闲", "医疗健康", "转账红包", "水电通讯", "其他"
+        "餐饮美食", "交通出行", "购物消费", "生活日用", "娱乐休闲",
+        "医疗健康", "转账红包", "水电通讯", "住房物业", "学习教育", "其他"
+    )
+    val INCOME_CATEGORIES = listOf("微信收款", "转账红包", "退款返现", "工资奖金", "其他")
+    val genericMerchants = setOf(
+        "微信支付", "微信收款", "微信退款", "手动支出", "手动收入", "退款冲抵",
+        "订单金额", "未填写商户", "未填写来源", "未填写对象", "其他"
     )
 
-    val INCOME_CATEGORIES = listOf(
-        "微信收款", "转账红包", "退款返现", "工资奖金", "其他"
+    private val sender = Regex("""^(?:\[\d+条\]\s*)?(微信支付(?:凭证|商家助手)?|微信收款助手|微信账单|零钱通)(?:$|[\s:（(【])""")
+    private val unsuccessful = Regex(
+        """失败|未成功|交易关闭|已取消|已撤销|已过期|未支付|未付款|待支付|待付款|待确认|待收款|待入账|待领取|尚未|未到账|即将|预计|将于|将自动|申请退款|退款申请|退款中|退款处理中|退款已发起|请(?:及时|尽快|确认)?(?:支付|付款|收款|转账)|请查收红包|扣费提醒|扣款提醒|预约扣款|待对方确认"""
     )
-
-    private val PAY_SENDER_KEYWORDS = listOf(
-        "微信支付", "微信收款助手", "微信支付凭证", "微信账单", "零钱通"
-    )
-
-    private val EXPENSE_KEYWORDS = listOf(
-        "已支付", "支付成功", "付款成功", "向", "付款", "扣费成功",
-        "扣款", "消费", "支出", "免密支付", "自动扣费", "零钱支付", "支付凭证"
-    )
-
-    private val INCOME_KEYWORDS = listOf(
-        "收款到账", "已收款", "收款成功", "收到转账", "向你转账",
-        "退款到账", "已退款", "红包", "到账", "收入", "收款"
-    )
-
-    private val REFUND_KEYWORDS = listOf("退款", "退回", "返现")
-
-    // Matches ¥12.34, ￥12.34, 12.34元, 1,234.50元, 金额12.34
-    private val AMOUNT_REGEX = Regex(
-        """(?:[¥￥]\s*|金额[:：\s]*|付款[:：\s]*|支付[:：\s]*|扣费[:：\s]*|收款[:：\s]*|到账[:：\s]*|转账[:：\s]*|退款[:：\s]*)(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?:\s*元)?|(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元"""
-    )
-
-    private val MERCHANT_PATTERNS = listOf(
-        Regex("""向\s*([^\s，。,:：；;（）()¥￥]{2,24}?)\s*(?:付款|支付|转账)"""),
-        Regex("""(?:收款方|商户|商家|付款给)[:：\s]*([^\s，。,:：；;（）()¥￥]{2,24})"""),
-        Regex("""在\s*([^\s，。,:：；;（）()¥￥]{2,24}?)\s*(?:消费|支付|付款)"""),
-        Regex("""([^\s，。,:：；;（）()¥￥]{2,20}?)\s*(?:自动扣费|免密支付|扣款成功)""")
+    private val refund = Regex("""退款(?:成功|到账|已到账|入账|至|金额)|已(?:成功)?退[款回]|退回(?:到账|成功)|返现(?:到账|成功)|已返现|退款\s*[:¥\d].*到账""")
+    private val income = Regex("""收款(?:到账|成功|金额|通知)|已收款|收到(?:一笔)?(?:微信)?(?:转账|付款|红包)|向你转账|转账已收款|收入到账|已到账|到账金额|^到账""")
+    private val expense = Regex("""已支付|已付款|支付成功|付款成功|支付完成|交易成功|支付凭证|扣费成功|扣款成功|已扣[款费]|消费成功|[实已]付|免密支付|自动扣费|零钱支付|付款金额|支付金额|付款给|转账成功|向.{1,60}?(?:支付|付款|转账)|在.{1,60}?消费|(?:支付|付款|消费|支出|扣款)\s*[:¥\d]""")
+    private val number = Regex("""(?<![0-9.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d|[.,]\d)""")
+    private val label = Regex("""(?:实付(?:金额)?|实际支付|支付(?:金额)?|付款(?:金额)?|扣款|扣费|收款|到账|转账|退款|退回|返现|消费|支出|收入|金额)(?:成功|到账)?\s*:?\s*(?:人民币)?\s*$""")
+    private val secondary = Regex("""(?:余额|积分|立减|优惠(?:券|金额)?|节省|减免|抵扣|红包抵扣|手续费|服务费|原价|已省|满|减|可用|奖励|累计|合计|总计|当日收款|今日收款|账户余额|还剩)\s*[:为]?\s*$""")
+    private val actual = Regex("""(?:实际支付|实付(?:金额)?|实际付款|实际到账|实收(?:金额)?|本次支付)\s*:?\s*$""")
+    private val merchantPatterns = listOf(
+        Regex("""向\s*(.{1,48}?)\s*(?:付款|支付|转账)"""),
+        Regex("""(?:收款方|收款商户|商户(?:名称)?|商家(?:名称)?|付款给|转账给|付款方)\s*:?\s*([^,。\n:;¥]{1,48}?)(?=\s+(?:支付|付款|交易|商品|金额|订单|时间)|[,。\n:;¥]|$)"""),
+        Regex("""在\s*(.{1,48}?)\s*(?:消费|支付|付款)"""),
+        Regex("""([^,。\n:;¥]{1,36}?)\s*(?:自动扣费|免密支付|扣款成功|向你转账)""")
     )
 
     fun parse(title: String?, content: String?): ParsedWeChatTransaction? {
-        val safeTitle = title?.trim().orEmpty()
-        val safeContent = content?.trim().orEmpty()
-        if (safeTitle.isEmpty() && safeContent.isEmpty()) return null
-
-        val combined = "$safeTitle $safeContent"
-
-        val isFromPaySender = PAY_SENDER_KEYWORDS.any { safeTitle.contains(it) || safeContent.contains(it) }
-        val hasExpenseSignal = EXPENSE_KEYWORDS.any { combined.contains(it) }
-        val hasIncomeSignal = INCOME_KEYWORDS.any { combined.contains(it) }
-
-        // Avoid recording ordinary WeChat chat messages that just happen to mention a number
-        if (!isFromPaySender && !hasExpenseSignal && !hasIncomeSignal) return null
-        if (!isFromPaySender && !(safeContent.contains("微信支付") || safeContent.contains("收款") || safeContent.contains("已支付") || safeContent.contains("扣费") || safeContent.contains("退款"))) {
-            return null
-        }
-
-        val amount = extractAmount(combined) ?: return null
-        if (amount <= 0.0) return null
-
-        val isRefund = REFUND_KEYWORDS.any { combined.contains(it) }
+        val heading = normalize(title).take(160)
+        val body = normalize(content)
+        // Some phones use the app as title and put the actual sender at the start of the body.
+        val prefix = sender.find(heading) ?: if (heading in listOf("", "微信", "WeChat")) sender.find(body) else null
+        val account = prefix?.groupValues?.get(1) ?: return null
+        val text = (heading.removePrefix(account) + " " + body.removePrefix(account)).trim(' ', ':')
+        if (text.isBlank() || unsuccessful.containsMatchIn(text)) return null
         val type = when {
-            isRefund -> TransactionType.REFUND
-            hasIncomeSignal && !combined.contains("已支付") && !combined.contains("付款成功") && !combined.contains("扣费") -> TransactionType.INCOME
-            else -> TransactionType.EXPENSE
+            refund.containsMatchIn(text) -> TransactionType.REFUND
+            income.containsMatchIn(text) && !text.contains("已支付") && !text.contains("付款成功") -> TransactionType.INCOME
+            account.contains("收款助手") && text.contains("收款") -> TransactionType.INCOME
+            expense.containsMatchIn(text) || account == "微信支付凭证" -> TransactionType.EXPENSE
+            else -> return null
         }
-
-        val merchant = extractMerchant(safeContent)
+        val fen = selectAmount(text, type) ?: return null
+        val merchant = merchantPatterns.asSequence()
+            .mapNotNull { it.find(text)?.groupValues?.get(1)?.trim() }
+            .firstOrNull { it.isNotEmpty() && it !in genericMerchants && it !in listOf("零钱", "银行卡", "商家") }
             ?: when (type) {
                 TransactionType.REFUND -> "微信退款"
                 TransactionType.INCOME -> "微信收款"
                 else -> "微信支付"
             }
-
-        val category = inferCategory(type, merchant, combined, isRefund)
-        val note = if (merchant == "微信支付" || merchant == "微信收款") {
-            safeContent.take(40)
-        } else {
-            ""
-        }
-
-        return ParsedWeChatTransaction(
-            amount = (amount * 100.0).roundToLong() / 100.0,
-            type = type,
-            merchant = merchant,
-            category = category,
-            note = note
-        )
+        return ParsedWeChatTransaction(fen, type, merchant, inferCategory(type, merchant, text))
     }
 
-    private fun extractAmount(text: String): Double? {
-        val match = AMOUNT_REGEX.find(text) ?: return null
-        val rawNumber = (match.groupValues[1].ifEmpty { match.groupValues[2] })
-            .replace(",", "")
-        return rawNumber.toDoubleOrNull()
-    }
+    private fun normalize(input: String?): String =
+        Normalizer.normalize(input.orEmpty().take(2048), Normalizer.Form.NFKC)
+            .replace('，', '、').trim()
 
-    private fun extractMerchant(content: String): String? {
-        for (pattern in MERCHANT_PATTERNS) {
-            val match = pattern.find(content)
-            if (match != null) {
-                val candidate = match.groupValues[1].trim()
-                if (candidate.isNotEmpty() && candidate !in listOf("微信支付", "零钱", "银行卡", "商家")) {
-                    return candidate
-                }
+    private fun selectAmount(text: String, type: String): Long? {
+        var bestScore = -1
+        var best: Long? = null
+        for (match in number.findAll(text)) {
+            val before = text.substring(maxOf(0, match.range.first - 24), match.range.first).trimEnd()
+            val after = text.substring(match.range.last + 1).trimStart()
+            val currency = before.endsWith('¥') || after.startsWith('元') || before.endsWith("人民币")
+            val context = before.removeSuffix("¥").trimEnd()
+            if (!currency && !label.containsMatchIn(context)) continue
+            if (secondary.containsMatchIn(context) || after.startsWith("折") || after.startsWith("笔")) continue
+            if (!currency && after.firstOrNull() in listOf('日', '月', '年', '分', ':', '-', '/')) continue
+            val score = when {
+                type == TransactionType.REFUND && Regex("""(?:退款|退回|返现)(?:到账|成功|金额|已到账)?\s*:?\s*$""").containsMatchIn(context) -> 6
+                actual.containsMatchIn(context) -> 5
+                context.endsWith("订单金额") || context.endsWith("原订单金额") -> 1
+                label.containsMatchIn(context) -> 4
+                else -> 2
+            }
+            val value = Money.parse(match.value) ?: return null
+            if (score > bestScore) {
+                bestScore = score
+                best = value
+            } else if (score == bestScore && value != best) {
+                // No reliable way to distinguish two different primary amounts.
+                best = null
             }
         }
-        return null
+        return best?.takeIf { it > 0 }
     }
 
     fun inferCategory(type: String, merchant: String, text: String, isRefund: Boolean = false): String {
@@ -132,10 +116,12 @@ object WeChatNotificationParser {
 
         val target = "$merchant $text".lowercase()
         return when {
-            listOf("瑞幸", "星巴克", "美团", "饿了么", "肯德基", "麦当劳", "奶茶", "霸王茶姬", "喜茶", "蜜雪", "咖啡", "餐", "饭", "面", "粉", "烧烤", "火锅", "外卖", "食堂", "便利店", "罗森", "全家", "7-11", "水果").any { target.contains(it) } -> "餐饮美食"
+            listOf("瑞幸", "星巴克", "美团", "饿了么", "肯德基", "麦当劳", "奶茶", "霸王茶姬", "喜茶", "蜜雪", "咖啡", "餐", "饭", "面馆", "拉面", "米粉", "午饭", "午餐", "早饭", "早餐", "晚饭", "晚餐", "夜宵", "烧烤", "火锅", "外卖", "食堂", "便利店", "罗森", "全家", "7-11", "水果").any { target.contains(it) } -> "餐饮美食"
             listOf("滴滴", "打车", "地铁", "公交", "乘车码", "铁路", "12306", "高德", "曹操", "享道", "加油", "中石化", "中石油", "高速", "停车", "单车", "哈啰", "青桔").any { target.contains(it) } -> "交通出行"
             listOf("淘宝", "天猫", "京东", "拼多多", "抖音", "小红书", "得物", "唯品会", "优衣库", "超市", "盒马", "山姆", "沃尔玛", "永辉", "胖东来", "屈臣氏", "小米", "apple").any { target.contains(it) } -> "购物消费"
-            listOf("电费", "水费", "燃气", "话费", "流量", "中国移动", "中国联通", "中国电信", "宽带", "物业", "房租").any { target.contains(it) } -> "水电通讯"
+            listOf("电费", "水费", "燃气", "话费", "流量", "中国移动", "中国联通", "中国电信", "宽带").any { target.contains(it) } -> "水电通讯"
+            listOf("物业", "房租", "租房", "房贷", "公寓").any { target.contains(it) } -> "住房物业"
+            listOf("课程", "学费", "教材", "书店", "培训", "辅导").any { target.contains(it) } -> "学习教育"
             listOf("医院", "药房", "药店", "诊所", "体检", "牙科", "医保", "叮当快药").any { target.contains(it) } -> "医疗健康"
             listOf("电影", "猫眼", "淘票票", "网易云", "qq音乐", "腾讯视频", "爱奇艺", "b站", "哔哩哔哩", "steam", "游戏", "天游", "王者", "点券", "和平精英", "米哈游", "网易", "ktv", "健身").any { target.contains(it) } -> "娱乐休闲"
             listOf("转账", "红包", "群收款").any { target.contains(it) } -> "转账红包"
