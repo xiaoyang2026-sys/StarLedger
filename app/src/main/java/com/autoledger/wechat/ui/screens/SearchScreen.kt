@@ -30,6 +30,9 @@ import java.time.LocalDate
 import java.time.YearMonth
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
+import android.app.DatePickerDialog
+import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun SearchScreen(vm: LedgerViewModel, report: MonthReport, accounts: List<AccountBalance>, custom: List<CustomCategory>) {
@@ -40,6 +43,7 @@ internal fun SearchScreen(vm: LedgerViewModel, report: MonthReport, accounts: Li
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
     var options by rememberSaveable { mutableStateOf(false) }
+    var datePicker by rememberSaveable { mutableStateOf(false) }
     val hasFilter = query.source.isNotBlank() || query.category.isNotBlank() || query.account.isNotBlank()
     fun change(value: SearchFilter) = vm.filter(value.copy(limit = 100))
     LaunchedEffect(query.copy(limit = 0)) { list.scrollToItem(0) }
@@ -56,8 +60,18 @@ internal fun SearchScreen(vm: LedgerViewModel, report: MonthReport, accounts: Li
         )
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Option("筛选", hasFilter, icon = Icons.Rounded.Tune) { focus.clearFocus(); options = true }
-            Option("全部月份", query.month == null && query.day == null) { change(query.copy(day = null, month = null)) }
-            Option(report.month.label(), query.month != null && query.day == null) { change(query.copy(month = report.month, day = null)) }
+            val span = query.span
+            Option(span?.let { "${it.first.format(shortDate)} 至 ${it.last.format(shortDate)}" } ?: "日期",
+                span != null, icon = Icons.Rounded.CalendarMonth) {
+                focus.clearFocus()
+                datePicker = true
+            }
+            Option("全部月份", query.month == null && query.day == null && span == null) {
+                change(query.copy(day = null, month = null, span = null))
+            }
+            Option(report.month.label(), query.month != null && query.day == null) {
+                change(query.copy(month = report.month, day = null, span = null))
+            }
             query.day?.let { Option("${it.dayOfMonth} 日 ×", true) { change(query.copy(day = null, month = YearMonth.from(it))) } }
             if (query.merchant.isNotBlank()) Option(query.merchant.take(24) + " ×", true) { change(query.copy(merchant = "")) }
             if (query.category.isNotBlank()) Option(query.category.take(20) + " ×", true) { change(query.copy(category = "")) }
@@ -106,6 +120,12 @@ internal fun SearchScreen(vm: LedgerViewModel, report: MonthReport, accounts: Li
             }
         }
     }
+    if (datePicker) {
+        SpanDialog(query, report.today, { datePicker = false }) { selected ->
+            datePicker = false
+            change(query.copy(day = null, month = null, span = selected))
+        }
+    }
     if (options) {
         var category by remember { mutableStateOf(query.category) }
         var account by remember { mutableStateOf(query.account) }
@@ -121,5 +141,53 @@ internal fun SearchScreen(vm: LedgerViewModel, report: MonthReport, accounts: Li
                 Modifier.fillMaxWidth()
             ) { Text("应用筛选") }
         }
+    }
+}
+
+private val shortDate = DateTimeFormatter.ofPattern("yy.MM.dd")
+
+@Composable
+private fun SpanDialog(query: SearchFilter, today: LocalDate, close: () -> Unit, apply: (DateSpan) -> Unit) {
+    val context = LocalContext.current
+    var from by rememberSaveable {
+        mutableLongStateOf((query.span?.first ?: query.day ?: query.month?.atDay(1) ?: today.withDayOfMonth(1)).toEpochDay())
+    }
+    var through by rememberSaveable {
+        mutableLongStateOf((query.span?.last ?: query.day ?: query.month?.atEndOfMonth() ?: today).toEpochDay())
+    }
+    fun choose(day: Long, set: (Long) -> Unit) {
+        val date = LocalDate.ofEpochDay(day)
+        val picker = DatePickerDialog(context, { _, y, m, d ->
+            set(LocalDate.of(y, m + 1, d).toEpochDay())
+        }, date.year, date.monthValue - 1, date.dayOfMonth)
+        picker.datePicker.minDate = 0L
+        picker.show()
+    }
+    val first = LocalDate.ofEpochDay(from)
+    val last = LocalDate.ofEpochDay(through)
+    val quarter = today.withMonth((today.monthValue - 1) / 3 * 3 + 1).withDayOfMonth(1)
+    val presets = listOf(
+        "近 7 天" to DateSpan(today.minusDays(6), today),
+        "近 30 天" to DateSpan(today.minusDays(29), today),
+        "上月" to DateSpan(today.minusMonths(1).withDayOfMonth(1), today.withDayOfMonth(1).minusDays(1)),
+        "本季度" to DateSpan(quarter, quarter.plusMonths(3).minusDays(1)),
+        "今年" to DateSpan(today.withDayOfYear(1), today.withMonth(12).withDayOfMonth(31)),
+        "去年" to DateSpan(today.minusYears(1).withDayOfYear(1), today.withDayOfYear(1).minusDays(1))
+    )
+    InputDialog("选择日期范围", from <= through, close, { apply(DateSpan(first, last)) }, "应用日期") {
+        for (pair in presets.chunked(2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { (name, period) ->
+                    Option(name, first == period.first && last == period.last, Modifier.weight(1f), compact = true) {
+                        from = period.first.toEpochDay()
+                        through = period.last.toEpochDay()
+                    }
+                }
+            }
+        }
+        MenuLine("起始日", Icons.Rounded.DateRange, value = first.toString()) { choose(from) { from = it } }
+        MenuLine("截止日", Icons.Rounded.DateRange, value = last.toString()) { choose(through) { through = it } }
+        if (from > through) Caption("截止日不能早于起始日", color = colors.error)
+        else Caption("包含首尾两天，共 ${through - from + 1} 天。")
     }
 }

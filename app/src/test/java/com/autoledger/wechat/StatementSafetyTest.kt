@@ -82,4 +82,18 @@ class StatementSafetyTest {
         assertNull(PaymentParser.parse("支付宝", "支付成功 HKD 18.00，剩余 ¥800.00", true))
         assertEquals(905L, PaymentParser.parse("支付宝", "话费充值成功 9.05元", true)?.amountFen)
     }
+
+    @Test fun bankExamplesDistinguishAmountFromBalanceAndRejectReminders() {
+        val heading = "测试银行 · 动账通知"
+        val payment = PaymentParser.parse(heading, "尾号3300的储蓄卡在春风咖啡消费人民币27.85元，余额1,280.60元", false)
+        assertEquals(2785L, payment?.amountFen)
+        assertEquals("春风咖啡", payment?.merchant)
+        val payroll = PaymentParser.parse(heading, "您的借记卡工资入账 7200.56元，余额8,481.16元", false)
+        assertEquals(720056L, payroll?.amountFen)
+        assertEquals("工资奖金", payroll?.category)
+        for (body in listOf("本期应还 810.00元，最低还款81元", "支付失败 235.00元", "账单日提醒，需还款6000元",
+            "您的手机验证码是1234，消费222元", "Sensitive notification content hidden")) {
+            assertNull(PaymentParser.parse(heading, body, false))
+        }
+    }
 }

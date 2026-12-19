@@ -40,6 +40,7 @@ internal fun AssetsTab(
     var showAll by rememberSaveable { mutableStateOf(false) }
     val assets = accounts.sumOf { it.balance.coerceAtLeast(0L) }
     val debt = accounts.sumOf { it.balance.coerceAtMost(0L) }
+    val negativeAssets = accounts.any { it.balance < 0 && it.account.kind !in listOf(Accounts.CREDIT, Accounts.LOAN) }
     val activeBills = bills.filter { it.subscription.enabled }
     val used = accounts.filter {
         it.balance != 0L || it.account.key in listOf(Accounts.CASH, Accounts.WECHAT, Accounts.ALIPAY, Accounts.BANK, Accounts.CREDIT) ||
@@ -57,7 +58,7 @@ internal fun AssetsTab(
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.fillMaxWidth()) {
                     StarValue("总资产", assets, Mint)
-                    StarValue("总负债", abs(debt), Gold)
+                    StarValue(if (negativeAssets && !vm.hidden) "负余额合计" else "总负债", abs(debt), Gold)
                 }
             }
         }
@@ -81,7 +82,7 @@ internal fun AssetsTab(
                 TitleRow("我的账户", "＋ 添加") {
                     editing = AccountEntity(report.book.id, UUID.randomUUID().toString(), "", Accounts.BANK)
                 }
-                Caption("期初余额加全部已入账流水。若余额不符，点右侧菜单核对期初金额。")
+                Caption("期初金额加全部已入账流水。余额不符时，点账户右侧菜单校准。")
                 Spacer(Modifier.height(8.dp))
                 list.forEach { item ->
                     val account = item.account
@@ -140,11 +141,20 @@ private fun AccountDialog(vm: LedgerViewModel, account: AccountEntity, all: List
     var kind by rememberSaveable { mutableStateOf(account.kind) }
     var debt by rememberSaveable { mutableStateOf(account.openingFen < 0 || (account.openingFen == 0L && kind in listOf(Accounts.CREDIT, Accounts.LOAN))) }
     var opening by rememberSaveable { mutableStateOf(if (account.openingFen == 0L) "" else Money.plain(abs(account.openingFen))) }
-    val value = if (opening.isBlank()) 0L else Money.parse(opening)
+    val balance = all.find { it.account.key == account.key }?.balance ?: account.openingFen
+    val delta = balance - account.openingFen
+    var calibrate by rememberSaveable { mutableStateOf(false) }
+    var current by rememberSaveable { mutableStateOf("") }
+    var owed by rememberSaveable { mutableStateOf(balance < 0) }
+    val value = if (calibrate) Money.parse(current) else if (opening.isBlank()) 0L else Money.parse(opening)
+    val initial = value?.let { amount ->
+        if (calibrate) (if (owed) -amount else amount) - delta else if (debt) -amount else amount
+    }?.takeIf { it in -Money.MAX_FEN..Money.MAX_FEN }
     val duplicate = all.any { it.account.key != account.key && it.account.name == name.trim() }
     val new = account.name.isBlank()
-    InputDialog(if (new) "添加账户" else "管理账户", value != null && name.isNotBlank() && !duplicate, close, {
-        vm.saveAccount(account.copy(name = name.trim(), kind = kind, openingFen = if (debt) -value!! else value!!))
+    InputDialog(if (new) "添加账户" else "管理账户", initial != null && name.isNotBlank() && !duplicate, close, {
+        vm.saveAccount(account.copy(name = name.trim(), kind = kind, openingFen = initial!!),
+            if (calibrate) delta else null)
         close()
     }) {
         Field(name, "账户名称", max = 30) { name = it }
@@ -155,12 +165,30 @@ private fun AccountDialog(vm: LedgerViewModel, account: AccountEntity, all: List
                 if (opening.isBlank()) debt = kind == Accounts.LOAN || kind == Accounts.CREDIT
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Option("期初余额", !debt) { debt = false }
-            Option("期初欠款", debt) { debt = true }
+        if (!new) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Option("设置期初", !calibrate, Modifier.weight(1f), compact = true) { calibrate = false }
+                Option("余额校准", calibrate, Modifier.weight(1f), compact = true) { calibrate = true }
+            }
         }
-        Field(opening, "记第一笔之前的金额（元）", numeric = true, max = 24) { opening = it }
-        if (value == null) Caption("请输入有效金额，最多两位小数", color = colors.error)
+        if (calibrate) {
+            Caption("账面余额 ${cash(balance)}，入账变动 ${cash(delta)}。输入实际余额后倒推期初，不会新增或删除交易。")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Option("当前余额", !owed) { owed = false }
+                Option("当前欠款", owed) { owed = true }
+            }
+            Field(current, "实际金额（元）", numeric = true, max = 24) { current = it }
+            if (initial != null) Caption("期初将设为 ${cash(initial)}", color = colors.primary)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Option("期初余额", !debt) { debt = false }
+                Option("期初欠款", debt) { debt = true }
+            }
+            Field(opening, "记第一笔之前的金额（元）", numeric = true, max = 24) { opening = it }
+        }
+        if (initial == null && (!calibrate || current.isNotEmpty())) {
+            Caption("请输入有效金额，最多两位小数", color = colors.error)
+        }
         if (!new) {
             TextButton({ close(); vm.create(LocalDate.now(), account = account.key) }) { Text("用这个账户记一笔") }
             TextButton({ close(); vm.create(LocalDate.now(), account = account.key, transfer = true) }) { Text("从这个账户转出") }

@@ -76,13 +76,30 @@ fun TransactionEditorSheet(
     var learn by rememberSaveable { mutableStateOf(true) }
     var deleting by remember { mutableStateOf(false) }
     var showExpression by rememberSaveable { mutableStateOf(false) }
+    var tool by rememberSaveable { mutableStateOf("") }
+    var convertedNote by rememberSaveable { mutableStateOf("") }
+    var convertedAmount by rememberSaveable { mutableLongStateOf(0L) }
+    var people by rememberSaveable { mutableIntStateOf(0) }
+    var advance by rememberSaveable { mutableStateOf(false) }
+    var feeAmount by rememberSaveable { mutableLongStateOf(0L) }
+    var feeAccount by rememberSaveable { mutableStateOf("") }
+    var feeInterest by rememberSaveable { mutableStateOf(false) }
     val rules by vm.rules.collectAsStateWithLifecycle()
     val options = accounts.associate { it.account.key to it.account.name }.ifEmpty { Accounts.names }
     val choices = categories(type, custom)
     val isTransfer = type == TransactionType.TRANSFER
     val dateTime = Instant.ofEpochMilli(stamp).atZone(zone)
     val amount = remember(expression) { Money.calculate(expression) }
-    val valid = amount != null && amount > 0 && (!isTransfer || account != target) && !vm.saving
+    val split = EqualSplit.of(amount, people)
+    val hasFee = isTransfer && feeAmount > 0L
+    val feeMatches = !hasFee || feeAccount == account || feeAccount == target
+    val canSplit = existing == null && type == TransactionType.EXPENSE
+    val splitValid = people == 0 || (split != null && (!advance || account != Accounts.RECEIVABLE))
+    val valid = amount != null && amount > 0 && (!isTransfer || account != target) && feeMatches && splitValid && !vm.saving
+    fun showTool(name: String) {
+        focus.clearFocus()
+        tool = name
+    }
     val exactRule = rules.find { it.ledgerId == seed.ledgerId && it.merchant == merchant.trim() &&
         it.direction == TransactionType.direction(type) }
     val suggested = if (!isTransfer && merchant.isNotBlank()) {
@@ -110,12 +127,23 @@ fun TransactionEditorSheet(
                 else -> "手动支出"
             }
         }
+        val details = buildList {
+            if (note.isNotBlank()) add(note.trim())
+            if (amount == convertedAmount && convertedNote.isNotBlank()) add(convertedNote)
+            if (split != null) add("AA ${split.people} 人，合计 ¥${Money.plain(split.total)}")
+        }
+        val extra = when {
+            split != null && advance -> CompanionPosting.Advance(split)
+            hasFee -> CompanionPosting.Cost(feeAmount, feeAccount, feeInterest)
+            else -> null
+        }
         val row = seed.copy(
-            amountFen = amount, type = type, category = selected, merchant = name, note = note.trim(),
+            amountFen = split?.mine ?: amount, type = type, category = selected, merchant = name,
+            note = details.joinToString(" · "),
             accountId = account, toAccountId = if (isTransfer) target else null, timestamp = stamp
         )
         focus.clearFocus()
-        vm.save(row, learn, again)
+        vm.save(row, learn, again, extra)
     }
 
     ModalBottomSheet(
@@ -134,6 +162,9 @@ fun TransactionEditorSheet(
                 Spacer(Modifier.width(12.dp))
                 Text(report.book.name, Modifier.weight(1f), fontSize = 13.sp, color = colors.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (existing == null && expression.isBlank() && merchant.isBlank() && note.isBlank() && !isTransfer && people == 0) {
+                    TextButton({ showTool("text") }) { Text("文字记账") }
+                }
                 if (existing != null) ActionIcon(Icons.Rounded.DeleteOutline, "删除账单", tint = colors.error) { deleting = true }
                 ActionIcon(Icons.Rounded.Close, "关闭编辑", action = vm::dismissEditor)
             }
@@ -148,6 +179,11 @@ fun TransactionEditorSheet(
                                 focus.clearFocus()
                                 val before = type
                                 type = id
+                                people = 0
+                                advance = false
+                                feeAmount = 0
+                                feeAccount = ""
+                                feeInterest = false
                                 expanded = false
                                 customSelection = false
                                 if (id == TransactionType.TRANSFER) {
@@ -199,6 +235,28 @@ fun TransactionEditorSheet(
                             }
                         }
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Option("外币折算", convertedAmount == amount && convertedNote.isNotEmpty(),
+                            Modifier.weight(1f), icon = Icons.Rounded.CurrencyExchange) { showTool("currency") }
+                        if (canSplit) {
+                            Option("AA 分摊", people > 0, Modifier.weight(1f), icon = Icons.Rounded.Groups) {
+                                if (amount == null || amount < 2) amountFocus.requestFocus() else showTool("split")
+                            }
+                        }
+                    }
+                    if (canSplit && (amount == null || amount < 2)) Caption("先输入整笔金额，再选择 AA 分摊。")
+                }
+                if (amount == convertedAmount && convertedNote.isNotBlank()) {
+                    DetailNote(convertedNote) { convertedNote = "" }
+                }
+                if (people > 0) {
+                    val message = when {
+                        split == null -> "金额不足以按 $people 人分摊"
+                        advance && account == Accounts.RECEIVABLE -> "请使用实际付款账户，不能从应收借款垫付"
+                        else -> "AA $people 人 · 自付 ¥${Money.format(split.mine)}" +
+                            if (advance) " · 垫付 ¥${Money.format(split.others)}" else ""
+                    }
+                    DetailNote(message, !splitValid) { people = 0; advance = false }
                 }
                 if (expression.any { it in "+-*×÷/−" } && amount != null && amount > 0) {
                     Caption("= ¥${Money.format(amount)}", color = colors.primary)
@@ -267,7 +325,16 @@ fun TransactionEditorSheet(
                         Picker("转入账户", target, options, Modifier.weight(1f)) { target = it }
                     }
                     if (account == target) Caption("请选择两个不同的账户", color = colors.error)
-                    else Caption("本金只影响账户余额。利息、手续费或投资收益可另记收支。")
+                    else if (existing == null || seed.pending) {
+                        if (hasFee) {
+                            DetailNote(if (feeMatches) "${options[feeAccount]} · ${if (feeInterest) "利息" else "手续费"} ¥${Money.format(feeAmount)}"
+                                else "扣费账户已变动，请重新选择", !feeMatches) { feeAmount = 0 }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Caption("本金只影响账户余额。", Modifier.weight(1f))
+                            TextButton({ showTool("fee") }) { Text(if (hasFee) "修改费用" else "另记手续费或利息") }
+                        }
+                    } else Caption("本金只影响账户余额，费用可在明细中单独修改。")
                 } else {
                     Picker(if (type == TransactionType.EXPENSE) "付款账户" else "收款账户",
                         account, options, icon = Icons.Rounded.AccountBalanceWallet) { account = it }
@@ -309,11 +376,56 @@ fun TransactionEditorSheet(
             }
         }
     }
+    val closeTool = { tool = "" }
+    when (tool) {
+        "text" -> QuickEntryDialog(closeTool) { draft ->
+            val tx = draft.tx
+            type = tx.type
+            category = tx.category
+            merchant = tx.merchant.takeUnless { it in WeChatNotificationParser.genericMerchants }.orEmpty()
+            account = draft.from
+            target = draft.to ?: Accounts.BANK
+            customSelection = false
+            stamp = draft.date?.atTime(dateTime.toLocalTime())?.atZone(zone)?.toInstant()?.toEpochMilli() ?: stamp
+            setAmount(Money.plain(tx.amountFen))
+            convertedNote = ""
+            showExpression = false
+            closeTool()
+        }
+        "currency" -> ConversionDialog(amount?.let(Money::plain).orEmpty(), closeTool) { conversion ->
+            setAmount(Money.plain(conversion.fen))
+            convertedNote = conversion.detail
+            convertedAmount = conversion.fen
+            closeTool()
+        }
+        "split" -> if (amount != null) SplitDialog(amount, people, advance, closeTool) { count, paid ->
+            advance = paid
+            people = count
+            closeTool()
+        }
+        "fee" -> CostDialog(options, account, target, feeAmount, feeAccount, feeInterest, closeTool) { fen, key, interest ->
+            feeAmount = fen
+            feeAccount = key
+            feeInterest = interest
+            closeTool()
+        }
+    }
     if (deleting && existing != null) {
         Confirm("删除这笔账单？", "删除后会同步更新余额和统计。", "删除", { deleting = false }, true) {
             deleting = false
             vm.delete(existing)
         }
+    }
+}
+
+@Composable
+private fun DetailNote(text: String, error: Boolean = false, remove: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .background(if (error) colors.errorContainer else colors.primaryContainer).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f), fontSize = 13.sp,
+            color = if (error) colors.onErrorContainer else colors.onPrimaryContainer)
+        ActionIcon(Icons.Rounded.Close, "移除附加信息", Modifier.size(38.dp), action = remove)
     }
 }
 

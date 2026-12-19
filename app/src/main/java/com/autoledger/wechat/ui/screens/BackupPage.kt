@@ -126,7 +126,7 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                                 Column(Modifier.weight(1f)) {
                                     Text(row.merchant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                                     Caption("${row.timestamp.localDate()} · ${TransactionType.labels[row.type]}")
-                                    if (row.note.isNotBlank()) Text(row.note, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    if (!LocalAmountsHidden.current && row.note.isNotBlank()) Text(row.note, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         fontSize = 12.sp, color = colors.onSurfaceVariant)
                                 }
                                 Text(cash(row.amountFen), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)

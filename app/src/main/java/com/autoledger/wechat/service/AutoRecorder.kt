@@ -39,14 +39,12 @@ object AutoRecorder {
     ): TransactionEntity? {
         val tx = capture.transaction
         val fromNotice = capture.kind == CaptureKind.NOTICE
+        if (fromNotice && capture.noticeId != null && recent.any { it.noticeId == capture.noticeId }) return null
         val generic = tx.merchant in WeChatNotificationParser.genericMerchants
         val candidates = recent.filter {
             it.ledgerId == ledgerId && it.source == capture.source &&
                 it.type == tx.type && it.amountFen == tx.amountFen &&
                 abs(capture.timestamp - it.timestamp) <= RECEIPT_WINDOW
-        }
-        if (fromNotice && capture.noticeId != null && candidates.any { it.noticeId == capture.noticeId }) {
-            return null
         }
         val possible = candidates.filter { row ->
             val age = abs(capture.timestamp - row.timestamp)
@@ -95,6 +93,9 @@ object AutoRecorder {
         val saved = database.withTransaction {
             if (!AppPrefs.automationEnabled(context) || capture.packageName !in AppPrefs.sources(context) ||
                 database.ledgerBookDao().getById(ledgerId) == null) {
+                return@withTransaction null
+            }
+            if (capture.kind == CaptureKind.NOTICE && capture.noticeId != null && dao.hasNotice(capture.noticeId)) {
                 return@withTransaction null
             }
             val tx = capture.transaction

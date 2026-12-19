@@ -120,4 +120,14 @@ class LedgerDataTest {
         assertEquals(3216L, alipay?.amountFen)
         assertEquals(TransactionType.EXPENSE, alipay?.type)
     }
+
+    @Test fun arbitraryDateSpansIncludeTheEntireLastDayAcrossClockChanges() {
+        val day = LocalDate.of(2026, 3, 8)
+        val ny = ZoneId.of("America/New_York")
+        val filter = SearchFilter(span = DateSpan(day, day))
+        assertEquals(day.startMillis(ny), filter.start(ny))
+        assertEquals(day.plusDays(1).startMillis(ny), filter.end(ny))
+        assertEquals(23L * 3600000, filter.end(ny) - filter.start(ny))
+        assertTrue(runCatching { DateSpan(day, day.minusDays(1)) }.isFailure)
+    }
 }

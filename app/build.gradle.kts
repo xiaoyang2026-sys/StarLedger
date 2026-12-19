@@ -13,8 +13,8 @@ android {
         applicationId = "com.autoledger.wechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "3.0.0"
+        versionCode = 11
+        versionName = "3.1.0"
         manifestPlaceholders["ledgerLabel"] = "@string/app_name"
         if (providers.gradleProperty("parallelInstall").orNull == "true") {
             applicationIdSuffix = ".next"

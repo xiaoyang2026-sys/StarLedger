@@ -7,6 +7,10 @@ import com.autoledger.wechat.data.SubscriptionEntity
 import com.autoledger.wechat.data.Totals
 import com.autoledger.wechat.data.TransactionEntity
 import com.autoledger.wechat.data.TransactionType
+import com.autoledger.wechat.data.TransactionDao
+import com.autoledger.wechat.data.YearRow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import com.autoledger.wechat.parser.WeChatNotificationParser
 import java.time.Instant
 import java.time.LocalDate
@@ -139,12 +143,39 @@ fun SubscriptionEntity.upcoming(today: LocalDate, recorded: Set<String>): Upcomi
     return UpcomingBill(this, due, ChronoUnit.DAYS.between(today, due), period(target), billed)
 }
 
+fun TransactionDao.annualReport(ledgerId: Long, year: Int, zone: ZoneId = ZoneId.systemDefault()): Flow<AnnualReport> {
+    fun boundary(month: Int) = YearMonth.of(year, month).startMillis(zone)
+    return annual(
+        ledgerId, boundary(1), boundary(2), boundary(3), boundary(4), boundary(5), boundary(6),
+        boundary(7), boundary(8), boundary(9), boundary(10), boundary(11), boundary(12),
+        YearMonth.of(year + 1, 1).startMillis(zone)
+    ).map { rows -> AnnualReport(year, rows) }
+}
+
+class AnnualReport(val year: Int, rows: List<YearRow>) {
+    private val byMonth = rows.associate { it.monthNumber to it.totals }
+    val months = (1..12).map { YearRow(it, byMonth[it] ?: Totals(0, 0, 0, 0)) }
+    val total = Totals(
+        rows.sumOf { it.totals.count }, rows.sumOf { it.totals.expense },
+        rows.sumOf { it.totals.income }, rows.sumOf { it.totals.refund }, rows.sumOf { it.totals.moved }
+    )
+    val activeMonths = rows.count { it.totals.count > 0 }
+    val peak = rows.maxByOrNull { it.totals.net }?.takeIf { it.totals.net > 0L }
+}
+
+data class DateSpan(val first: LocalDate, val last: LocalDate) {
+    init { require(first <= last) }
+    fun start(zone: ZoneId) = first.startMillis(zone)
+    fun endExclusive(zone: ZoneId) = last.plusDays(1).startMillis(zone)
+}
+
 const val NET_EXPENSE_FILTER = "NET"
 
 data class SearchFilter(
     val term: String = "",
     val month: YearMonth? = null,
     val day: LocalDate? = null,
+    val span: DateSpan? = null,
     val type: String = "",
     val source: String = "",
     val category: String = "",
@@ -152,6 +183,10 @@ data class SearchFilter(
     val account: String = "",
     val review: Boolean = false,
     val limit: Int = 100
-)
+) {
+    fun start(zone: ZoneId) = day?.startMillis(zone) ?: month?.startMillis(zone) ?: span?.start(zone) ?: 0L
+    fun end(zone: ZoneId) = day?.plusDays(1)?.startMillis(zone)
+        ?: month?.plusMonths(1)?.startMillis(zone) ?: span?.endExclusive(zone) ?: Long.MAX_VALUE
+}
 
 data class SearchResult(val filter: SearchFilter, val days: List<DayGroup>, val totals: Totals)

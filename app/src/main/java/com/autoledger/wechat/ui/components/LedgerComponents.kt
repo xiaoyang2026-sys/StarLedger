@@ -226,7 +226,7 @@ fun Field(
 @Composable
 fun InputDialog(
     title: String, valid: Boolean, discard: () -> Unit, save: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
+    confirmLabel: String = "保存", content: @Composable ColumnScope.() -> Unit
 ) {
     AlertDialog(
         onDismissRequest = discard, title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 19.sp) },
@@ -236,7 +236,7 @@ fun InputDialog(
             }
         },
         dismissButton = { TextButton(onClick = discard) { Text("取消") } },
-        confirmButton = { Button(onClick = save, enabled = valid) { Text("保存") } }
+        confirmButton = { Button(onClick = save, enabled = valid) { Text(confirmLabel) } }
     )
 }
 

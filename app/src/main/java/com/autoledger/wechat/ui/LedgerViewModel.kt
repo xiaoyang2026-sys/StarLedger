@@ -108,6 +108,8 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, started, null)
 
+    fun annual(bookId: Long, year: Int) = dao.annualReport(bookId, year).flowOn(Dispatchers.Default)
+
     private val filters = MutableStateFlow<SearchFilter?>(null)
     val search = filters.asStateFlow()
     val matches = combine(filters, selection) { filter, selected -> filter to selected }
@@ -115,9 +117,8 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
             if (filter == null) return@flatMapLatest flowOf(null)
             val id = selected.id
             val zone = selected.zone
-            val start = filter.day?.startMillis(zone) ?: filter.month?.startMillis(zone) ?: 0L
-            val end = filter.day?.plusDays(1)?.startMillis(zone)
-                ?: filter.month?.plusMonths(1)?.startMillis(zone) ?: Long.MAX_VALUE
+            val start = filter.start(zone)
+            val end = filter.end(zone)
             val term = filter.term.trim()
             val amount = Money.parse(term) ?: -1L
             with(filter) {
@@ -218,9 +219,9 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun removeCategory(category: CustomCategory) = runAction { db.categoryDao().delete(category) }
     fun forget(rule: MerchantRuleEntity) = runAction { db.merchantRuleDao().delete(rule) }
-    fun saveAccount(account: AccountEntity) = runAction {
-        require(account.name.isNotBlank() && account.openingFen in -Money.MAX_FEN..Money.MAX_FEN)
-        db.accountDao().save(account)
+    fun saveAccount(account: AccountEntity, expectedChange: Long? = null) = runAction {
+        if (!writer.saveAccount(account, expectedChange)) show("流水已有变动，请重新核对余额")
+        else if (expectedChange != null) show("已校准期初余额，流水保持不变")
     }
 
     fun saveBill(bill: SubscriptionEntity) = runAction {
@@ -277,12 +278,12 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun dismissEditor() { if (!saving) editor = null }
 
-    fun save(row: TransactionEntity, remember: Boolean, again: Boolean) {
+    fun save(row: TransactionEntity, remember: Boolean, again: Boolean, companion: CompanionPosting? = null) {
         if (saving || editor?.seed?.uid != row.uid) return
         saving = true
         runAction {
             try {
-                val saved = writer.save(row, remember)
+                val saved = writer.save(row, remember, companion)
                 if (saved.ledgerId == selection.value.id) selectMonth(YearMonth.from(saved.timestamp.localDate()))
                 if (editor?.seed?.uid == row.uid) {
                     editor = null
@@ -290,7 +291,12 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 widget()
                 app.getSystemService(NotificationManager::class.java).cancel(saved.id.toInt())
-                if (!again) show(if (row.id == 0L || row.pending) "已记入账本" else "账单已更新")
+                if (!again) show(when {
+                    companion is CompanionPosting.Advance -> "已分别记录个人支出和代垫款"
+                    companion is CompanionPosting.Cost -> "已分别记录转账和费用"
+                    row.id == 0L || row.pending -> "已记入账本"
+                    else -> "账单已更新"
+                })
             } finally {
                 saving = false
             }

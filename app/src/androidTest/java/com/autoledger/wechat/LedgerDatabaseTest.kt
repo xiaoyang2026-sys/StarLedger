@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.autoledger.wechat.data.*
 import com.autoledger.wechat.ui.startMillis
+import com.autoledger.wechat.ui.annualReport
+import java.time.ZoneId
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -175,5 +177,90 @@ class LedgerDatabaseTest {
         assertEquals(2, StatementImport.save(db, preview, setOf(omitted.uid), setOf(similar.uid)))
         assertEquals(setOf("wx:1", "wx:4"), dao.externalIds(1).toSet())
         assertEquals(0, StatementImport.save(db, preview, setOf(omitted.uid), setOf(similar.uid)))
+    }
+
+    @Test fun feesAndPrincipalCommitOrRollBackTogether() = runBlocking {
+        val row = TransactionEntity(amountFen = 82000, accountId = Accounts.BANK, toAccountId = Accounts.LOAN,
+            type = TransactionType.TRANSFER, merchant = "还本金", category = "偿还本金")
+        val cost = CompanionPosting.Cost(1560, Accounts.BANK, true)
+        val invalid = runCatching { writer.save(row, false, cost.copy(account = Accounts.CREDIT)) }
+        assertTrue(invalid.isFailure)
+        val dao = db.transactionDao()
+        assertEquals(0, dao.totals(1, 0, Long.MAX_VALUE).count)
+        writer.save(row, false, cost)
+        val totals = dao.totals(1, 0, Long.MAX_VALUE)
+        assertEquals(2, totals.count)
+        assertEquals(1560L, totals.net)
+        assertEquals(82000L, totals.moved)
+        val balances = db.accountDao().changes(1).first().associate { it.account to it.delta }
+        assertEquals(-83560L, balances[Accounts.BANK])
+        assertEquals(82000L, balances[Accounts.LOAN])
+        assertEquals("利息手续费", dao.findExternal(1, "cost:${row.uid}")?.category)
+    }
+
+    @Test fun aaAdvanceCanBeSettledWithoutCreatingIncome() = runBlocking {
+        val split = EqualSplit.of(10000L, 3)!!
+        val mine = TransactionEntity(amountFen = split.mine, accountId = Accounts.WECHAT, category = "餐饮美食")
+        writer.save(mine, false, CompanionPosting.Advance(split))
+        val dao = db.transactionDao()
+        val before = db.accountDao().changes(1).first().associate { it.account to it.delta }
+        assertEquals(-10000L, before[Accounts.WECHAT])
+        assertEquals(6666L, before[Accounts.RECEIVABLE])
+        writer.save(TransactionEntity(amountFen = split.others, type = TransactionType.TRANSFER,
+            accountId = Accounts.RECEIVABLE, toAccountId = Accounts.WECHAT, category = "收回本金"), false)
+        val after = db.accountDao().changes(1).first().associate { it.account to it.delta }
+        assertEquals(-3334L, after[Accounts.WECHAT])
+        assertEquals(0L, after[Accounts.RECEIVABLE])
+        assertEquals(3334L, dao.totals(1, 0, Long.MAX_VALUE).net)
+        assertEquals(0L, dao.totals(1, 0, Long.MAX_VALUE).income)
+    }
+
+    @Test fun annualTotalsUseTheSameLocalMonthBoundariesAsTheLedger() = runBlocking {
+        val zone = ZoneId.of("Asia/Shanghai")
+        fun at(day: String, offset: Long = 0) = LocalDate.parse(day).startMillis(zone) + offset
+        val dao = db.transactionDao()
+        val rows = listOf(
+            TransactionEntity(amountFen = 1, timestamp = at("2024-01-01", -1)),
+            TransactionEntity(amountFen = 208000, type = TransactionType.INCOME, timestamp = at("2024-01-01")),
+            TransactionEntity(amountFen = 7654, timestamp = at("2024-03-01", -1)),
+            TransactionEntity(amountFen = 100, type = TransactionType.REFUND, timestamp = at("2024-03-01")),
+            TransactionEntity(amountFen = 4200, type = TransactionType.REIMBURSE, timestamp = at("2024-03-03")),
+            TransactionEntity(amountFen = 10000, pending = true, timestamp = at("2024-03-12")),
+            TransactionEntity(amountFen = 160000, type = TransactionType.TRANSFER, accountId = Accounts.BANK,
+                toAccountId = Accounts.CREDIT, timestamp = at("2024-09-20")),
+            TransactionEntity(amountFen = 3200, timestamp = at("2025-01-01", -1)),
+            TransactionEntity(amountFen = 2222, timestamp = at("2025-01-01"))
+        )
+        dao.insertAll(rows)
+        val report = dao.annualReport(1, 2024, zone).first()
+        assertEquals(12, report.months.size)
+        assertEquals(5, report.activeMonths)
+        assertEquals(2, report.peak?.monthNumber)
+        assertEquals(7654L, report.months[1].totals.net)
+        assertEquals(-4300L, report.months[2].totals.net)
+        assertEquals(0L, report.months[8].totals.net)
+        assertEquals(160000L, report.months[8].totals.moved)
+        assertEquals(3200L, report.months[11].totals.net)
+        assertEquals(6, report.total.count)
+        assertEquals(dao.totals(1, at("2024-01-01"), at("2025-01-01")), report.total)
+    }
+
+    @Test fun calibrationRejectsStaleTotalsAndSkipsUnconfirmedPayments() = runBlocking {
+        val a = db.accountDao()
+        val t = db.transactionDao()
+        val account = AccountEntity(1, Accounts.BANK, "储蓄卡", Accounts.BANK, 75000)
+        t.insertAll(listOf(
+            TransactionEntity(amountFen = 25000, accountId = Accounts.BANK),
+            TransactionEntity(amountFen = 60000, accountId = Accounts.BANK, pending = true),
+            TransactionEntity(amountFen = 5000, accountId = Accounts.WECHAT, type = TransactionType.TRANSFER,
+                toAccountId = Accounts.BANK)
+        ))
+        assertEquals(-20000L, a.netChange(1, Accounts.BANK))
+        assertFalse(writer.saveAccount(account, expectedChange = -25000))
+        assertTrue(a.getAllOnce().isEmpty())
+        assertTrue(writer.saveAccount(account, expectedChange = -20000))
+        val balances = Accounts.resolve(1, a.getAllOnce(), a.changes(1).first())
+        assertEquals(55000L, balances.single { it.account.key == Accounts.BANK }.balance)
+        assertEquals(25000L, t.totals(1, 0, Long.MAX_VALUE).net)
     }
 }

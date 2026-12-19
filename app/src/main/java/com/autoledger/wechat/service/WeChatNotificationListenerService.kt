@@ -66,19 +66,32 @@ class WeChatNotificationListenerService : NotificationListenerService() {
         val noticeId = "$pkg:${sbn.id}:$sentAt"
         val sender = title?.toString()
         val text = body?.toString()
+        if (text.isNullOrBlank() || redacted.containsMatchIn(text)) {
+            if (pkg != WECHAT_PACKAGE || text?.let(redacted::containsMatchIn) == true) {
+                log("系统未显示通知详情，可手动补记或导入账单")
+            }
+            return
+        }
         serviceScope.launch {
             val source = when (pkg) {
                 WECHAT_PACKAGE -> TransactionSource.WECHAT_AUTO
                 PaymentParser.ALIPAY -> TransactionSource.ALIPAY_AUTO
                 else -> TransactionSource.BANK_AUTO
             }
-            val account = Accounts.fromText(text.orEmpty(), when (source) {
+            val account = Accounts.fromText(text, when (source) {
                 TransactionSource.WECHAT_AUTO -> Accounts.WECHAT
                 TransactionSource.ALIPAY_AUTO -> Accounts.ALIPAY
                 else -> Accounts.BANK
             })
             val tx = (if (pkg == WECHAT_PACKAGE) WeChatNotificationParser.parse(sender, text)
-                else PaymentParser.parse(sender, text, pkg == PaymentParser.ALIPAY)) ?: return@launch
+                else PaymentParser.parse(sender, text, pkg == PaymentParser.ALIPAY))
+            if (tx == null) {
+                if (pkg != WECHAT_PACKAGE) {
+                    log(if (text.none { it.isDigit() }) "未读到交易金额，请检查通知是否显示详情"
+                        else "未识别为已完成的人民币交易，已跳过")
+                }
+                return@launch
+            }
             val merchant = if (pkg == WECHAT_PACKAGE && tx.type == TransactionType.EXPENSE) {
                 val pending = WeChatPayAccessibilityService.consumePayee(ledgerId, tx.amountFen)
                 if (tx.merchant == "微信支付") pending else null
@@ -99,6 +112,10 @@ class WeChatNotificationListenerService : NotificationListenerService() {
 
     companion object {
         const val WECHAT_PACKAGE = "com.tencent.mm"
+        private val redacted = Regex(
+            """sensitive notification content hidden|sensitive content hidden|notification content hidden|内容已隐藏|已隐藏.*内容|通知内容.*隐藏|敏感信息已隐藏|收到一条新消息""",
+            RegexOption.IGNORE_CASE
+        )
         private val connected = MutableStateFlow(false)
         val isConnected = connected.asStateFlow()
         private val logs = MutableStateFlow<List<NotificationLogEntry>>(emptyList())

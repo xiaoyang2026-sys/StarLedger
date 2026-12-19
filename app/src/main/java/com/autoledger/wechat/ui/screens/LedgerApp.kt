@@ -51,7 +51,7 @@ internal enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 internal enum class Page(val title: String) {
-    AUTOMATION("自动记账"), BOOKS("账本管理"), CATEGORIES("分类管理"), RULES("商户记忆"),
+    ANNUAL("年度报告"), AUTOMATION("自动记账"), BOOKS("账本管理"), CATEGORIES("分类管理"), RULES("商户记忆"),
     SUBSCRIPTIONS("周期账单"), BUDGET("预算管理"), BACKUP("导入与备份"), INBOX("待确认交易")
 }
 

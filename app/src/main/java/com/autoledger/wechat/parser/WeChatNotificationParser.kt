@@ -90,8 +90,10 @@ object WeChatNotificationParser {
         Normalizer.normalize(input.orEmpty().take(2048), Normalizer.Form.NFKC)
             .replace('，', '、').trim()
 
+    internal fun otherCurrency(text: String) = foreign.containsMatchIn(text)
+
     internal fun selectAmount(text: String, type: String): Long? {
-        if (foreign.containsMatchIn(text)) return null
+        if (otherCurrency(text)) return null
         var bestScore = -1
         var best: Long? = null
         for (match in number.findAll(text)) {
@@ -142,7 +144,7 @@ object WeChatNotificationParser {
             listOf("手续费", "利息支出", "服务费").any { merchant.contains(it) } -> "利息手续费"
             listOf("医保缴费", "保险费", "个税").any { target.contains(it) } -> "保险税费"
             listOf("理发", "美甲", "美发", "美容", "服饰", "服装", "化妆").any { target.contains(it) } -> "服饰美容"
-            listOf("瑞幸", "星巴克", "美团", "饿了么", "肯德基", "麦当劳", "奶茶", "霸王茶姬", "喜茶", "蜜雪", "咖啡", "餐", "饭", "面馆", "拉面", "米粉", "午饭", "午餐", "早饭", "早餐", "晚饭", "晚餐", "夜宵", "烧烤", "火锅", "外卖", "食堂", "便利店", "罗森", "全家", "7-11", "水果").any { target.contains(it) } -> "餐饮美食"
+            listOf("瑞幸", "星巴克", "美团", "饿了么", "肯德基", "麦当劳", "奶茶", "霸王茶姬", "喜茶", "蜜雪", "咖啡", "餐", "饭", "面馆", "拉面", "米粉", "午饭", "午餐", "早饭", "早餐", "晚饭", "晚餐", "夜宵", "烧烤", "火锅", "外卖", "食堂", "便利店", "罗森", "全家", "7-11", "水果", "买菜", "蔬菜", "菜场", "菜市场", "夜市", "饭店").any { target.contains(it) } -> "餐饮美食"
             listOf("滴滴", "打车", "地铁", "公交", "乘车码", "铁路", "12306", "高德", "曹操", "享道", "加油", "中石化", "中石油", "高速", "停车", "单车", "哈啰", "青桔").any { target.contains(it) } -> "交通出行"
             listOf("淘宝", "天猫", "京东", "拼多多", "抖音", "小红书", "得物", "唯品会", "优衣库", "超市", "盒马", "山姆", "沃尔玛", "永辉", "胖东来", "屈臣氏", "小米", "apple").any { target.contains(it) } -> "购物消费"
             listOf("电费", "水费", "燃气", "话费", "流量", "中国移动", "中国联通", "中国电信", "宽带").any { target.contains(it) } -> "水电通讯"

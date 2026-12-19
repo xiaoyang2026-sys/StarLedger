@@ -17,7 +17,7 @@ object PaymentParser {
     private val merchant = listOf(
         Regex("""(?:你|您)?向\s*([^,:。;\n¥]{1,45}?)\s*(?:成功付款|成功支付|付款|支付|转账)"""),
         Regex("""(?:收款方|商户(?:名称)?|交易对方|付款给|转账给|对方账户)\s*:?\s*([^,;。\n¥]{1,45})"""),
-        Regex("""(?:你|您)在([^,:。;\n¥]{1,45}?)(?:消费|支付|付款)""")
+        Regex("""(?:你|您|卡|账户)?在([^,:。;\n¥]{1,45}?)(?:消费|支付|付款)""")
     )
 
     fun parse(title: String?, body: String?, alipay: Boolean): ParsedWeChatTransaction? {
@@ -33,6 +33,7 @@ object PaymentParser {
         }
         val amount = WeChatNotificationParser.selectAmount(text, type) ?: return null
         val fallback = when {
+            !alipay && type == TransactionType.INCOME && text.contains("工资") -> "工资入账"
             !alipay -> "支付通知"
             type == TransactionType.INCOME -> "支付宝收款"
             else -> "支付宝"

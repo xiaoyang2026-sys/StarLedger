@@ -2,6 +2,7 @@ package com.autoledger.wechat.data
 
 import androidx.room.Dao
 import androidx.room.Delete
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -14,14 +15,18 @@ data class Totals(val count: Int, val expense: Long, val income: Long, val refun
     val balance: Long get() = income - net
 }
 
-private const val SUMS = """
-    SELECT count(*) AS count,
+data class YearRow(val monthNumber: Int, @Embedded val totals: Totals)
+
+private const val TOTAL_COLUMNS = """
+    count(*) AS count,
     coalesce(sum(CASE WHEN type='EXPENSE' THEN amountFen ELSE 0 END),0) AS expense,
     coalesce(sum(CASE WHEN type='INCOME' THEN amountFen ELSE 0 END),0) AS income,
     coalesce(sum(CASE WHEN type IN ('REFUND','REIMBURSE') THEN amountFen ELSE 0 END),0) AS refund,
     coalesce(sum(CASE WHEN type='TRANSFER' THEN amountFen ELSE 0 END),0) AS moved
     FROM transactions
 """
+
+private const val SUMS = "SELECT " + TOTAL_COLUMNS
 
 private const val FILTER = """
     WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:start AND timestamp<:end
@@ -50,6 +55,18 @@ interface TransactionDao {
         GROUP BY position""")
     fun observePast(ledgerId: Long, start: Long, b1: Long, b2: Long, b3: Long, b4: Long, end: Long): Flow<List<PastMonth>>
 
+    // Local month boundaries are supplied by java.time so the chart and detail list agree across time zones.
+    @Query("""SELECT CASE WHEN timestamp<:feb THEN 1 WHEN timestamp<:mar THEN 2 WHEN timestamp<:apr THEN 3
+        WHEN timestamp<:may THEN 4 WHEN timestamp<:jun THEN 5 WHEN timestamp<:jul THEN 6
+        WHEN timestamp<:aug THEN 7 WHEN timestamp<:sep THEN 8 WHEN timestamp<:oct THEN 9
+        WHEN timestamp<:nov THEN 10 WHEN timestamp<:dec THEN 11 ELSE 12 END AS monthNumber,
+        """ + TOTAL_COLUMNS + """ WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:jan AND timestamp<:end
+        GROUP BY monthNumber ORDER BY monthNumber""")
+    fun annual(
+        ledgerId: Long, jan: Long, feb: Long, mar: Long, apr: Long, may: Long, jun: Long, jul: Long,
+        aug: Long, sep: Long, oct: Long, nov: Long, dec: Long, end: Long
+    ): Flow<List<YearRow>>
+
     @Query(SUMS + " WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:start AND timestamp<:end")
     suspend fun totals(ledgerId: Long, start: Long, end: Long): Totals
 
@@ -67,6 +84,10 @@ interface TransactionDao {
 
     @Query("SELECT * FROM transactions WHERE ledgerId=:ledgerId AND pending=1 ORDER BY timestamp DESC,id DESC")
     fun pending(ledgerId: Long): Flow<List<TransactionEntity>>
+
+    // A re-post can arrive long after the short text-matching window, even after switching ledgers.
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE noticeId=:noticeId)")
+    suspend fun hasNotice(noticeId: String): Boolean
 
     @Query("SELECT * FROM transactions WHERE ledgerId=:ledgerId AND externalId=:externalId LIMIT 1")
     suspend fun findExternal(ledgerId: Long, externalId: String): TransactionEntity?

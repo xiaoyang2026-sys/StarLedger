@@ -210,13 +210,17 @@ internal fun roomForPlanet(value: Long): Boolean {
 }
 
 @Composable
-internal fun StarAmount(value: Long, label: String, toggle: () -> Unit, artwork: Boolean = false) {
+internal fun StarAmount(
+    value: Long, label: String, toggle: () -> Unit, artwork: Boolean = false,
+    end: @Composable RowScope.() -> Unit = {}
+) {
     val hidden = LocalAmountsHidden.current
     val amount = cash(value, "")
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color(0xFFC7DDE4), fontSize = 14.sp, fontWeight = FontWeight.Medium)
         ActionIcon(if (hidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             if (hidden) "显示金额" else "隐藏金额", Modifier.size(34.dp), Color(0xFFD6F1ED), toggle)
+        end()
     }
     Row(Modifier.fillMaxWidth(if (artwork) .58f else 1f), verticalAlignment = Alignment.CenterVertically) {
         if (!hidden) Text("¥ ", fontSize = 21.sp, color = Color.White,
@@ -341,7 +345,7 @@ internal fun EntryRow(row: TransactionEntity, accounts: List<AccountBalance>, cl
             val details = listOfNotNull(
                 time, row.category.takeUnless { title == it },
                 row.merchant.takeIf { transfer && it != row.category && it.isNotBlank() },
-                row.note.takeIf { it.isNotBlank() }
+                row.note.takeIf { !LocalAmountsHidden.current && it.isNotBlank() }
             )
             Text(details.joinToString(" · "), color = colors.onSurfaceVariant, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)

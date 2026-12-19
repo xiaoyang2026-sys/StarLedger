@@ -81,6 +81,13 @@ interface AccountDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun save(account: AccountEntity)
 
+    @Query("""SELECT coalesce(sum(CASE
+        WHEN type='TRANSFER' AND toAccountId=:key THEN amountFen
+        WHEN type IN ('EXPENSE','TRANSFER') THEN -amountFen ELSE amountFen END),0)
+        FROM transactions WHERE ledgerId=:ledgerId AND pending=0
+        AND (accountId=:key OR (type='TRANSFER' AND toAccountId=:key))""")
+    suspend fun netChange(ledgerId: Long, key: String): Long
+
     @Query("""SELECT account, sum(change) AS delta FROM (
         SELECT accountId AS account, CASE WHEN type IN ('EXPENSE','TRANSFER') THEN -amountFen ELSE amountFen END AS change
         FROM transactions WHERE ledgerId=:ledgerId AND pending=0

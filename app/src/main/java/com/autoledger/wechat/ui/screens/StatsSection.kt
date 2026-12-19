@@ -60,7 +60,15 @@ internal fun StatsTab(report: MonthReport, vm: LedgerViewModel, open: (Page) -> 
     ) {
         item {
             NightCard(artwork = false) {
-                StarAmount(totals.balance, "${report.month.monthValue} 月结余", vm::toggleHidden)
+                StarAmount(totals.balance, "${report.month.monthValue} 月结余", vm::toggleHidden) {
+                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.clip(CircleShape).background(Color.White.copy(alpha = .11f))
+                        .clickable { open(Page.ANNUAL) }.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("年度报告", fontSize = 12.sp, color = Mint, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(15.dp), tint = Mint)
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth()) {
                     StarValue("收入", totals.income, Mint)

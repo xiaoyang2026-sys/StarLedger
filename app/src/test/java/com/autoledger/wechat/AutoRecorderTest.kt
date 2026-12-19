@@ -71,6 +71,14 @@ class AutoRecorderTest {
         assertNull(record(notice, original))
     }
 
+    @Test fun explicitIdentityOutlivesTheShortMatchingWindow() {
+        val original = record(notice)!!.copy(id = 9)
+        val replay = notice.copy(timestamp = notice.timestamp + 600_000)
+        assertNull(record(replay, original))
+        assertNull(record(replay, original.copy(ledgerId = 7, amountFen = 1300)))
+        assertEquals(0L, record(replay.copy(noticeId = "wechat:43"), original)?.id)
+    }
+
     @Test fun historicalReceiptsCannotCreateOrGuessAPayment() {
         val receipt = success.copy(kind = CaptureKind.RECEIPT)
         assertNull(record(receipt))

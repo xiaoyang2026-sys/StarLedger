@@ -80,7 +80,7 @@ internal fun SettingsTab(
             Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("我的", fontSize = 25.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Caption("微记账 3.0")
+                Caption("微记账 3.1")
             }
         }
         item {
@@ -136,6 +136,7 @@ internal fun DetailPage(
 ) {
     BackHeader(page.title, onBack)
     when (page) {
+        Page.ANNUAL -> AnnualPage(vm, report, onBack)
         Page.AUTOMATION -> AutomationPage(vm)
         Page.BOOKS -> BooksPage(vm, report, books)
         Page.CATEGORIES -> CategoriesPage(vm, custom)

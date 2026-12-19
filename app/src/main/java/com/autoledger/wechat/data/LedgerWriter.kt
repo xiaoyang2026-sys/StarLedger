@@ -10,7 +10,9 @@ import java.time.ZoneId
 class LedgerWriter(private val database: LedgerDatabase) {
     private val dao = database.transactionDao()
 
-    suspend fun save(row: TransactionEntity, rememberCategory: Boolean): TransactionEntity = database.withTransaction {
+    suspend fun save(
+        row: TransactionEntity, rememberCategory: Boolean, companion: CompanionPosting? = null
+    ): TransactionEntity = database.withTransaction {
         require(row.amountFen in 1..Money.MAX_FEN && row.type in TransactionType.labels)
         require(row.merchant.isNotBlank() && row.category.isNotBlank())
         if (row.type == TransactionType.TRANSFER) {
@@ -22,8 +24,12 @@ class LedgerWriter(private val database: LedgerDatabase) {
         } else {
             val old = dao.getById(saved.id)
             check(old?.uid == saved.uid)
+            if (companion != null) check(old?.pending == true && row.pending)
             check(dao.update(saved) == 1)
             saved
+        }
+        if (companion != null) {
+            dao.insert(companion.entryFor(result))
         }
         if (rememberCategory && saved.type in listOf(TransactionType.EXPENSE, TransactionType.INCOME) &&
             saved.merchant !in WeChatNotificationParser.genericMerchants && saved.merchant.length >= 2) {
@@ -32,6 +38,16 @@ class LedgerWriter(private val database: LedgerDatabase) {
             )
         }
         result
+    }
+
+    suspend fun saveAccount(account: AccountEntity, expectedChange: Long? = null): Boolean = database.withTransaction {
+        require(account.name.isNotBlank() && account.openingFen in -Money.MAX_FEN..Money.MAX_FEN)
+        val accounts = database.accountDao()
+        if (expectedChange != null && accounts.netChange(account.ledgerId, account.key) != expectedChange) {
+            return@withTransaction false
+        }
+        accounts.save(account)
+        true
     }
 
     suspend fun remove(row: TransactionEntity): TransactionEntity? = database.withTransaction {
