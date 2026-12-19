@@ -51,8 +51,9 @@ internal fun AssetsTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            NightCard {
-                StarAmount(assets + debt, "账本净资产", vm::toggleHidden)
+            val planet = roomForPlanet(assets + debt)
+            NightCard(artwork = planet) {
+                StarAmount(assets + debt, "账本净资产", vm::toggleHidden, planet)
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.fillMaxWidth()) {
                     StarValue("总资产", assets, Mint)
@@ -80,7 +81,7 @@ internal fun AssetsTab(
                 TitleRow("我的账户", "＋ 添加") {
                     editing = AccountEntity(report.book.id, UUID.randomUUID().toString(), "", Accounts.BANK)
                 }
-                Caption("按期初余额和全部已入账流水计算，负数代表欠款。")
+                Caption("期初余额加全部已入账流水。若余额不符，点右侧菜单核对期初金额。")
                 Spacer(Modifier.height(8.dp))
                 list.forEach { item ->
                     val account = item.account
@@ -192,7 +193,13 @@ internal fun BudgetPage(vm: LedgerViewModel, report: MonthReport, custom: List<C
                 Caption("预算按月重复使用。退款和报销会冲减支出。")
             }
         }
-        item { TitleRow("分类预算", "已设 ${report.budgets.size} 项") { if (names.isNotEmpty()) edit = names.first() } }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("分类预算", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Caption("已设 ${report.budgets.size} 项")
+            }
+        }
         items(names, key = { it }) { name ->
             val amount = netByName[name] ?: 0L
             val budget = report.budgets[name] ?: 0L

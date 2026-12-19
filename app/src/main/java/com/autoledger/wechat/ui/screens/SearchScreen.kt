@@ -66,6 +66,9 @@ internal fun SearchScreen(vm: LedgerViewModel, report: MonthReport, accounts: Li
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Option("全部", query.type.isEmpty() && !query.review) { change(query.copy(type = "", review = false)) }
+            Option("净支出", query.type == NET_EXPENSE_FILTER) {
+                change(query.copy(type = if (query.type == NET_EXPENSE_FILTER) "" else NET_EXPENSE_FILTER))
+            }
             TransactionType.labels.forEach { (type, label) ->
                 Option(label, query.type == type) { change(query.copy(type = if (query.type == type) "" else type)) }
             }

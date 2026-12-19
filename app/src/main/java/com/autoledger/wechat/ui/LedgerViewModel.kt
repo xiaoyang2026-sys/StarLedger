@@ -357,6 +357,8 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
                 block()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (problem: StatementFormatException) {
+                show(problem.message ?: "请检查账单格式")
             } catch (_: Exception) {
                 show("文件处理失败，请检查格式、内容和存储权限")
             } finally {
@@ -394,13 +396,13 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun cancelPreview() { if (!fileBusy) preview = null }
 
-    fun confirmImport(includePossible: Boolean) {
+    fun confirmImport(excluded: Set<String>, approved: Set<String>) {
         val data = preview ?: return
         fileAction {
             val count = withContext(Dispatchers.IO) {
                 when (data) {
                     is Preview.Restore -> BackupManager.restore(db, data.plan.archive).newRows.size
-                    is Preview.Bills -> StatementImport.save(db, data.preview.file, includePossible)
+                    is Preview.Bills -> StatementImport.save(db, data.preview, excluded, approved)
                 }
             }
             preview = null

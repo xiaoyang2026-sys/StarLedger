@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,6 +40,9 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import com.autoledger.wechat.R
 import java.time.Instant
 import java.time.ZoneId
@@ -54,10 +58,11 @@ internal fun LedgerHome(
 ) {
     val upcoming = bills.firstOrNull { it.subscription.enabled && !it.recordedThisMonth && it.daysAway <= 2L }
     val state = rememberLazyListState()
-    var lastMonth by rememberSaveable { mutableStateOf(report.month.toString()) }
-    LaunchedEffect(report.month, report.book.id) {
-        if (lastMonth != report.month.toString()) state.scrollToItem(0)
-        lastMonth = report.month.toString()
+    val section = "${report.book.id}:${report.month}"
+    var lastSection by rememberSaveable { mutableStateOf(section) }
+    LaunchedEffect(section) {
+        if (lastSection != section) state.scrollToItem(0)
+        lastSection = section
     }
     LazyColumn(
         Modifier.fillMaxSize(), state,
@@ -83,8 +88,8 @@ internal fun LedgerHome(
         }
         if (pending > 0 || report.reviewCount > 0) {
             item {
-                val label = if (pending > 0) "有 $pending 笔资金变动待确认" else "${report.reviewCount} 笔账单待补全商户或分类"
-                HintLine(Icons.Rounded.FactCheck, label, "核对") {
+                val label = if (pending > 0) "有 $pending 笔资金变动待确认" else "${report.reviewCount} 笔账单待核对"
+                HintLine(Icons.AutoMirrored.Rounded.FactCheck, label, "核对") {
                     if (pending > 0) page(Page.INBOX) else vm.filter(SearchFilter(month = report.month, review = true))
                 }
             }
@@ -189,7 +194,8 @@ internal fun NightCard(modifier: Modifier = Modifier, artwork: Boolean = true, c
         if (artwork) {
             Image(
                 painterResource(R.drawable.ledger_planet), null, contentScale = ContentScale.Fit,
-                modifier = Modifier.align(Alignment.TopEnd).fillMaxWidth(.46f).padding(top = 7.dp, end = 4.dp).aspectRatio(1.5f)
+                modifier = Modifier.align(Alignment.TopEnd).fillMaxWidth(.46f).heightIn(max = 122.dp)
+                        .padding(top = 7.dp, end = 4.dp).aspectRatio(1.5f)
             )
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), content = content)
@@ -197,7 +203,14 @@ internal fun NightCard(modifier: Modifier = Modifier, artwork: Boolean = true, c
 }
 
 @Composable
-internal fun StarAmount(value: Long, label: String, toggle: () -> Unit) {
+internal fun roomForPlanet(value: Long): Boolean {
+    val width = LocalConfiguration.current.screenWidthDp
+    return LocalDensity.current.fontScale <= 1.2f && (LocalAmountsHidden.current ||
+        Money.format(value).length <= if (width < 360) 8 else 11)
+}
+
+@Composable
+internal fun StarAmount(value: Long, label: String, toggle: () -> Unit, artwork: Boolean = false) {
     val hidden = LocalAmountsHidden.current
     val amount = cash(value, "")
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -205,14 +218,23 @@ internal fun StarAmount(value: Long, label: String, toggle: () -> Unit) {
         ActionIcon(if (hidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             if (hidden) "显示金额" else "隐藏金额", Modifier.size(34.dp), Color(0xFFD6F1ED), toggle)
     }
-    Row(Modifier.fillMaxWidth(if (amount.length > 11) .9f else .7f), verticalAlignment = Alignment.CenterVertically) {
-        if (!hidden) Text("¥ ", fontSize = 21.sp, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.alignByBaseline())
-        Text(amount, fontSize = when {
-            amount.length > 12 -> 23.sp
-            amount.length > 9 -> 28.sp
-            else -> 36.sp
-        }, fontWeight = FontWeight.Bold, color = Color.White, letterSpacing = (-.85).sp,
-            modifier = Modifier.alignByBaseline(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(Modifier.fillMaxWidth(if (artwork) .58f else 1f), verticalAlignment = Alignment.CenterVertically) {
+        if (!hidden) Text("¥ ", fontSize = 21.sp, color = Color.White,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.alignByBaseline())
+        FittedAmount(amount, 36, Color.White, Modifier.alignByBaseline(), bold = true)
+    }
+}
+
+@Composable
+private fun FittedAmount(text: String, size: Int, tint: Color, modifier: Modifier = Modifier, bold: Boolean = false) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold,
+        fontSize = size.sp, letterSpacing = if (bold) (-.85).sp else 0.sp,
+        lineHeight = (size * 1.23f).sp, color = tint)
+    BoxWithConstraints(modifier) {
+        val measured = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.coerceAtLeast(1)
+        val scale = (constraints.maxWidth.toFloat() / measured).coerceAtMost(1f)
+        Text(text, style = style, fontSize = (size * scale).sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -221,8 +243,7 @@ internal fun RowScope.StarValue(label: String, value: Long, tint: Color = Color.
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, color = Color(0xFFB9D0DA), fontSize = 12.sp)
         val display = cash(value, "¥ ")
-        Text(display, color = tint, fontWeight = FontWeight.SemiBold,
-            fontSize = if (display.length > 13) 14.sp else 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FittedAmount(display, 17, tint)
     }
 }
 
@@ -230,8 +251,9 @@ internal fun RowScope.StarValue(label: String, value: Long, tint: Color = Color.
 private fun MonthlyHero(report: MonthReport, toggle: () -> Unit, budget: () -> Unit) {
     val limit = report.book.budgetFen
     val net = report.totals.net
-    NightCard {
-        StarAmount(net, "${report.month.monthValue} 月净支出", toggle)
+    val planet = roomForPlanet(net)
+    NightCard(artwork = planet) {
+        StarAmount(net, "${report.month.monthValue} 月净支出", toggle, planet)
         Spacer(Modifier.height(15.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(15.dp)) {
             StarValue("收入", report.totals.income, Mint)
@@ -308,7 +330,7 @@ internal fun EntryRow(row: TransactionEntity, accounts: List<AccountBalance>, cl
     val account = accountName(row.accountId, accounts)
     val title = when {
         transfer -> "$account → ${accountName(row.toAccountId, accounts)}"
-        row.merchant in listOf("手动支出", "手动收入", "退款冲抵", "未填写商户", "未填写来源") -> row.category
+        row.merchant in listOf("手动支出", "手动收入", "退款冲抵", "报销到账", "未填写商户", "未填写来源") -> row.category
         else -> row.merchant
     }
     Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 15.dp, vertical = 14.dp),
@@ -317,7 +339,9 @@ internal fun EntryRow(row: TransactionEntity, accounts: List<AccountBalance>, cl
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val details = listOfNotNull(
-                time, row.category.takeUnless { title == it }, row.note.takeIf { it.isNotBlank() }
+                time, row.category.takeUnless { title == it },
+                row.merchant.takeIf { transfer && it != row.category && it.isNotBlank() },
+                row.note.takeIf { it.isNotBlank() }
             )
             Text(details.joinToString(" · "), color = colors.onSurfaceVariant, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)

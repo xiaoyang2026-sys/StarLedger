@@ -26,7 +26,12 @@ import android.app.TimePickerDialog
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.autoledger.wechat.parser.WeChatNotificationParser
@@ -50,7 +55,16 @@ fun TransactionEditorSheet(
     val focus = LocalFocusManager.current
     val zone = ZoneId.systemDefault()
     var type by rememberSaveable { mutableStateOf(seed.type) }
-    var expression by rememberSaveable { mutableStateOf(if (seed.amountFen > 0) Money.plain(seed.amountFen) else "") }
+    val amountFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        val initial = if (seed.amountFen > 0) Money.plain(seed.amountFen) else ""
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    val expression = input.text
+    fun setAmount(value: String) {
+        input = TextFieldValue(value, TextRange(value.length))
+    }
     var merchant by rememberSaveable { mutableStateOf(seed.merchant) }
     var note by rememberSaveable { mutableStateOf(seed.note) }
     var category by rememberSaveable { mutableStateOf(seed.category) }
@@ -91,7 +105,8 @@ fun TransactionEditorSheet(
             when (type) {
                 TransactionType.INCOME -> "手动收入"
                 TransactionType.TRANSFER -> selected
-                TransactionType.REFUND, TransactionType.REIMBURSE -> "退款冲抵"
+                TransactionType.REFUND -> "退款冲抵"
+                TransactionType.REIMBURSE -> "报销到账"
                 else -> "手动支出"
             }
         }
@@ -128,7 +143,7 @@ fun TransactionEditorSheet(
             ) {
                 Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     TransactionType.labels.forEach { (id, label) ->
-                        Option(label, type == id, Modifier.weight(1f)) {
+                        Option(label, type == id, Modifier.weight(1f), compact = true) {
                             if (id != type) {
                                 focus.clearFocus()
                                 val before = type
@@ -150,8 +165,13 @@ fun TransactionEditorSheet(
                     Caption("这笔交易还未计入收支。请核对是否已从其他渠道记录。", color = colors.tertiary)
                 }
                 OutlinedTextField(
-                    expression, { if (it.length <= 80) expression = it.replace("￥", "").replace("¥", "") },
-                    modifier = Modifier.fillMaxWidth(), prefix = { Text("¥ ", fontSize = 21.sp) },
+                    input, { next ->
+                        if (next.text.length <= 80) {
+                            val clean = next.text.replace("￥", "").replace("¥", "")
+                            if (clean == next.text) input = next else setAmount(clean)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().focusRequester(amountFocus), prefix = { Text("¥ ", fontSize = 21.sp) },
                     textStyle = TextStyle(fontSize = if (expression.length > 13) 21.sp else 30.sp,
                         fontWeight = FontWeight.SemiBold, color = colors.onSurface),
                     placeholder = { Text("0.00", fontSize = 28.sp, color = colors.outline) },
@@ -167,13 +187,20 @@ fun TransactionEditorSheet(
                 if (showExpression) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         listOf("+", "−", "×", "÷", "清空").forEach { op ->
-                            Option(op, false, Modifier.weight(1f)) {
-                                expression = if (op == "清空") "" else expression.take(79) + op
+                            Option(op, false, Modifier.weight(1f), compact = true) {
+                                when {
+                                    op == "清空" -> setAmount("")
+                                    expression.lastOrNull() in listOf('+', '−', '×', '÷', '-', '*', '/') ->
+                                        setAmount(expression.dropLast(1) + op)
+                                    expression.isNotBlank() && expression.length < 80 -> setAmount(expression + op)
+                                }
+                                amountFocus.requestFocus()
+                                keyboard?.show()
                             }
                         }
                     }
                 }
-                if (expression.any { it in "+-*×÷/−" } && amount != null) {
+                if (expression.any { it in "+-*×÷/−" } && amount != null && amount > 0) {
                     Caption("= ¥${Money.format(amount)}", color = colors.primary)
                 } else if (expression.isNotBlank() && (amount == null || amount == 0L)) {
                     Caption("请输入正数，金额最多两位小数，或补全算式", color = colors.error)
@@ -202,7 +229,7 @@ fun TransactionEditorSheet(
                         }) { Text("昨天") }
                     }
                 }
-                if (!isTransfer && existing == null && report.shortcuts.isNotEmpty()) {
+                if (!isTransfer && existing == null && report.shortcuts.any { it.type == type }) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         report.shortcuts.filter { it.type == type }.forEach { recent ->
                             Option(recent.merchant.take(12), false, icon = Icons.Rounded.History) {
@@ -210,7 +237,7 @@ fun TransactionEditorSheet(
                                 category = recent.category
                                 account = recent.accountId
                                 customSelection = true
-                                if (expression.isBlank()) expression = Money.plain(recent.amountFen)
+                                if (expression.isBlank()) setAmount(Money.plain(recent.amountFen))
                             }
                         }
                     }

@@ -25,7 +25,7 @@ private const val SUMS = """
 
 private const val FILTER = """
     WHERE ledgerId=:ledgerId AND pending=0 AND timestamp>=:start AND timestamp<:end
-    AND (:type='' OR type=:type)
+    AND (:type='' OR type=:type OR (:type='NET' AND type IN ('EXPENSE','REFUND','REIMBURSE')))
     AND (:source='' OR source=:source)
     AND (:category='' OR category=:category)
     AND (:merchant='' OR merchant=:merchant)

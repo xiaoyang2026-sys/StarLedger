@@ -5,41 +5,55 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:gravity="center_vertical"
+    android:paddingHorizontal="15dp"
+    android:paddingVertical="9dp">
 
     <TextView
         android:id="@+id/widget_title"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
-        android:text="微记账 · 默认账本"
-        android:textColor="#DDF9EA"
+        android:text="@string/widget_title"
+        android:textColor="#8AF1D1"
         android:textSize="12sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/widget_primary_label"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="本月预算剩余"
-        android:textColor="#E8FBF0"
+        android:layout_marginTop="4dp"
+        android:text="@string/widget_primary"
+        android:textColor="#D2E7ED"
         android:textSize="11sp" />
 
     <TextView
         android:id="@+id/widget_primary_value"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
-        android:text="¥ 0.00"
+        android:text="@string/widget_placeholder"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="12sp"
+        android:autoSizeMaxTextSize="24sp"
+        android:autoSizeStepGranularity="1sp"
         android:textColor="#FFFFFF"
         android:textSize="22sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/widget_secondary_info"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="本月已花 ¥0.00 · 今日 ¥0.00"
-        android:textColor="#E8FBF0"
+        android:layout_marginTop="4dp"
+        android:text="@string/widget_add"
+        android:textColor="#D2E7ED"
         android:textSize="11sp" />
 </LinearLayout>

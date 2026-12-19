@@ -139,6 +139,8 @@ fun SubscriptionEntity.upcoming(today: LocalDate, recorded: Set<String>): Upcomi
     return UpcomingBill(this, due, ChronoUnit.DAYS.between(today, due), period(target), billed)
 }
 
+const val NET_EXPENSE_FILTER = "NET"
+
 data class SearchFilter(
     val term: String = "",
     val month: YearMonth? = null,

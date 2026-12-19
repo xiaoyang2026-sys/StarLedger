@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,7 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 internal enum class Tab(val label: String, val icon: ImageVector) {
-    LEDGER("明细", Icons.Rounded.ReceiptLong),
+    LEDGER("明细", Icons.AutoMirrored.Rounded.ReceiptLong),
     INSIGHTS("统计", Icons.Rounded.DonutSmall),
     ASSETS("资产", Icons.Rounded.AccountBalanceWallet),
     SETTINGS("我的", Icons.Rounded.Person)
@@ -161,7 +163,7 @@ fun LedgerApp(
         when (picker) {
             "books" -> Sheet("选择账本", { picker = "" }) {
                 books.forEach { book ->
-                    MenuLine(book.name, Icons.Rounded.MenuBook, value = if (book.id == report.book.id) "当前账本" else null) {
+                    MenuLine(book.name, Icons.AutoMirrored.Rounded.MenuBook, value = if (book.id == report.book.id) "当前账本" else null) {
                         vm.selectBook(book.id)
                         picker = ""
                     }
@@ -233,7 +235,7 @@ private fun TopBar(
     ) {
         Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClick = books).padding(vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.MenuBook, null, tint = colors.primary, modifier = Modifier.size(21.dp))
+            Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = colors.primary, modifier = Modifier.size(21.dp))
             Spacer(Modifier.width(7.dp))
             Text(report.book.name, fontWeight = FontWeight.Bold, fontSize = 19.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -271,7 +273,7 @@ private fun MonthPicker(report: MonthReport, close: () -> Unit, select: (YearMon
                     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         for (col in 1..3) {
                             val month = YearMonth.of(year, row * 3 + col)
-                            Option("${month.monthValue}月", month == report.month, Modifier.weight(1f)) { select(month) }
+                            Option("${month.monthValue}月", month == report.month, Modifier.weight(1f), compact = true) { select(month) }
                         }
                     }
                 }

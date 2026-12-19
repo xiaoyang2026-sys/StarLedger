@@ -64,10 +64,20 @@ internal fun BackupPage(vm: LedgerViewModel, report: MonthReport, files: (Ledger
 
 @Composable
 internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
-    var include by remember { mutableStateOf(false) }
-    var viewSuspected by remember { mutableStateOf(false) }
+    val excluded = remember(data) { mutableStateMapOf<String, Boolean>() }
+    val approved = remember(data) { mutableStateMapOf<String, Boolean>() }
+    var viewSuspected by remember(data) {
+        mutableStateOf(data is Preview.Bills && data.preview.ready.isEmpty() && data.preview.possible.isNotEmpty())
+    }
     val bills = (data as? Preview.Bills)?.preview
-    val count = if (bills != null) bills.ready.size + (if (include) bills.possible.size else 0) else 0
+    val count = (bills?.ready?.size ?: 0) - excluded.size + approved.size
+    fun select(row: TransactionEntity, selected: Boolean) {
+        if (viewSuspected) {
+            if (selected) approved[row.uid] = true else approved.remove(row.uid)
+        } else {
+            if (selected) excluded.remove(row.uid) else excluded[row.uid] = true
+        }
+    }
     AlertDialog(
         onDismissRequest = vm::cancelPreview,
         title = { Text(if (bills != null) "核对账单" else "恢复备份", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
@@ -91,25 +101,33 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                             Text("${TransactionSource.labels[preview.file.source]} → ${data.bookName}", fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(9.dp))
                             Text("可导入 ${preview.ready.size} 笔，重复 ${preview.duplicates} 笔，未识别或未完成 ${preview.file.ignored} 行。")
-                        }
-                        if (preview.possible.isNotEmpty()) {
-                            item {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(include, { include = it })
-                                    Text("同时导入 ${preview.possible.size} 笔疑似重复", fontSize = 14.sp)
+                            if (preview.file.otherCurrency > 0) Caption("已跳过 ${preview.file.otherCurrency} 行其他币种。")
+                            if (preview.file.unclearDirection > 0) Caption("有 ${preview.file.unclearDirection} 行无法确定收支方向，已跳过。")
+                            Spacer(Modifier.height(10.dp))
+                            if (preview.possible.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Option("可导入 ${preview.ready.size}", !viewSuspected, compact = true,
+                                        modifier = Modifier.weight(1f)) { viewSuspected = false }
+                                    Option("疑似重复 ${preview.possible.size}", viewSuspected, compact = true,
+                                        modifier = Modifier.weight(1f)) { viewSuspected = true }
                                 }
-                                Caption("金额相同、交易时间接近已有账单。默认跳过这些记录。")
-                                TextButton({ viewSuspected = !viewSuspected }) {
-                                    Text(if (viewSuspected) "查看可导入明细" else "核对疑似重复")
-                                }
+                                Spacer(Modifier.height(8.dp))
                             }
+                            Caption(if (viewSuspected) "这些记录与已有账单金额相同、时间接近。请只勾选确实发生的额外交易。"
+                                else "取消勾选可以跳过单笔。转账只影响账户余额，导入后请核对转入和转出账户。")
                         }
                         val rows = if (viewSuspected) preview.possible else preview.ready
                         items(rows, key = { it.uid }) { row ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            val selected = if (viewSuspected) row.uid in approved else row.uid !in excluded
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !vm.fileBusy) { select(row, !selected) },
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(selected, null, Modifier.padding(end = 8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(row.merchant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                                     Caption("${row.timestamp.localDate()} · ${TransactionType.labels[row.type]}")
+                                    if (row.note.isNotBlank()) Text(row.note, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        fontSize = 12.sp, color = colors.onSurfaceVariant)
                                 }
                                 Text(cash(row.amountFen), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             }
@@ -119,7 +137,7 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
             }
         },
         confirmButton = {
-            Button({ vm.confirmImport(include) }, enabled = !vm.fileBusy && (bills == null || count > 0)) {
+            Button({ vm.confirmImport(excluded.keys.toSet(), approved.keys.toSet()) }, enabled = !vm.fileBusy && (bills == null || count > 0)) {
                 Text(when { vm.fileBusy -> "正在导入"; bills == null -> "确认合并"; else -> "导入 $count 笔" })
             }
         },

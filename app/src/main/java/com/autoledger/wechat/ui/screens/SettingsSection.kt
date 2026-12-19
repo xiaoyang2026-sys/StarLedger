@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -84,14 +86,14 @@ internal fun SettingsTab(
         item {
             Panel {
                 MenuLine("自动记账", Icons.Rounded.Bolt, "微信、支付宝和自选支付应用", value = status) { page(Page.AUTOMATION) }
-                MenuLine("待确认交易", Icons.Rounded.FactCheck, value = if (pending > 0) "$pending 笔" else null,
+                MenuLine("待确认交易", Icons.AutoMirrored.Rounded.FactCheck, value = if (pending > 0) "$pending 笔" else null,
                     tint = colors.tertiary) { page(Page.INBOX) }
                 MenuLine("导入与备份", Icons.Rounded.FolderOpen, "导入账单、恢复备份、导出 CSV", tint = colors.secondary) { page(Page.BACKUP) }
             }
         }
         item {
             Panel {
-                MenuLine("账本管理", Icons.Rounded.MenuBook, value = report.book.name.take(10)) { page(Page.BOOKS) }
+                MenuLine("账本管理", Icons.AutoMirrored.Rounded.MenuBook, value = report.book.name.take(10)) { page(Page.BOOKS) }
                 MenuLine("预算管理", Icons.Rounded.PieChart, tint = colors.secondary) { page(Page.BUDGET) }
                 MenuLine("周期账单", Icons.Rounded.EventRepeat, tint = colors.tertiary) { page(Page.SUBSCRIPTIONS) }
                 MenuLine("分类管理", Icons.Rounded.Category) { page(Page.CATEGORIES) }
@@ -169,7 +171,11 @@ private fun AutomationPage(vm: LedgerViewModel) {
     var access by remember { mutableStateOf(listenerAccess(context)) }
     var notify by remember { mutableStateOf(canNotify(context)) }
     var showSources by remember { mutableStateOf(false) }
-    val postPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notify = it }
+    var notificationRequested by rememberSaveable { mutableStateOf(false) }
+    val postPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notify = it
+        notificationRequested = true
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         access = listenerAccess(context)
         notify = canNotify(context)
@@ -203,7 +209,7 @@ private fun AutomationPage(vm: LedgerViewModel) {
                 }
                 MenuLine("记账提醒", Icons.Rounded.NotificationsNone, "点按提醒可直接核对本笔账单",
                     if (notify) "已允许" else "授权", colors.secondary) {
-                    if (Build.VERSION.SDK_INT >= 33 && !notify &&
+                    if (Build.VERSION.SDK_INT >= 33 && !notify && !notificationRequested &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                         postPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else settings(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -308,7 +314,8 @@ internal fun BookDialog(book: LedgerBookEntity?, vm: LedgerViewModel, close: () 
     var name by rememberSaveable { mutableStateOf(book?.name.orEmpty()) }
     var budget by rememberSaveable { mutableStateOf(book?.budgetFen?.takeIf { it > 0 }?.let(Money::plain).orEmpty()) }
     val amount = if (budget.isBlank()) 0L else Money.parse(budget)
-    val exists = vm.ledgers.value.any { it.id != book?.id && it.name == name.trim() }
+    val books by vm.ledgers.collectAsStateWithLifecycle()
+    val exists = books.any { it.id != book?.id && it.name == name.trim() }
     InputDialog(if (book == null) "新建账本" else "编辑账本", name.isNotBlank() && amount != null && !exists, close, {
         vm.saveBook(book, name, amount!!)
         close()

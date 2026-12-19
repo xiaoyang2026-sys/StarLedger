@@ -49,7 +49,7 @@ internal fun StatsTab(report: MonthReport, vm: LedgerViewModel, open: (Page) -> 
     val totals = report.totals
     val hidden = LocalAmountsHidden.current
     val data = if (income) report.incomeCategories else report.categories
-    val type = if (income) TransactionType.INCOME else ""
+    val type = if (income) TransactionType.INCOME else NET_EXPENSE_FILTER
     val elapsed = if (report.isCurrent) report.today.dayOfMonth else report.month.lengthOfMonth()
     val last = report.trend[4]
     val change = totals.net - last.expense
@@ -114,7 +114,7 @@ internal fun StatsTab(report: MonthReport, vm: LedgerViewModel, open: (Page) -> 
             Panel {
                 TitleRow("每日净支出", "预算管理") { open(Page.BUDGET) }
                 Spacer(Modifier.height(12.dp))
-                DailyBars(report) { day -> vm.filter(SearchFilter(day = day)) }
+                DailyBars(report) { day -> vm.filter(SearchFilter(day = day, type = NET_EXPENSE_FILTER)) }
                 if (peak != null) {
                     Spacer(Modifier.height(12.dp))
                     Caption("${peak.date.dayOfMonth} 日支出最高，净支出 ${cash(peak.totals.net)}。")
@@ -145,7 +145,7 @@ internal fun StatsTab(report: MonthReport, vm: LedgerViewModel, open: (Page) -> 
                     report.merchants.forEach { stat ->
                         Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                                vm.filter(SearchFilter(month = report.month, merchant = stat.name))
+                                vm.filter(SearchFilter(month = report.month, merchant = stat.name, type = NET_EXPENSE_FILTER))
                             }.padding(vertical = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
@@ -190,12 +190,13 @@ private fun Distribution(rows: List<Breakdown>) {
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("${(top.ratio * 100).toInt()}%", fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                Caption("占比最高")
+                Text(String.format(Locale.CHINA, "%.1f%%", top.ratio * 100), fontWeight = FontWeight.Bold,
+                    fontSize = if (top.ratio > .999f) 18.sp else 21.sp)
+                Caption("最高占比")
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Caption("占比最高的分类")
+            Caption("共 ${rows.size} 个分类")
             Text(top.name, fontWeight = FontWeight.Bold, fontSize = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(cash(top.amount), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = colors.primary)
             Caption("共 ${top.count} 笔")
@@ -248,10 +249,12 @@ private fun Trend(rows: List<TrendPoint>, click: (YearMonth) -> Unit) {
     val peak = rows.maxOf { maxOf(abs(it.expense), it.income, 1L) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         rows.forEach { item ->
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { click(item.month) }.padding(vertical = 6.dp),
+            Column(Modifier.weight(1f).semantics {
+                contentDescription = "${item.month.label()}，收入 ${Money.format(item.income)} 元，净支出 ${Money.format(item.expense)} 元"
+            }.clip(RoundedCornerShape(10.dp)).clickable { click(item.month) }.padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.height(105.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
-                    listOf(item.income to colors.primary, item.expense to Color(0xFFF1AD58)).forEach { (value, tint) ->
+                    listOf(item.income to colors.primary, item.expense to if (item.expense < 0) colors.secondary else Color(0xFFF1AD58)).forEach { (value, tint) ->
                         Box(Modifier.width(10.dp).fillMaxHeight(maxOf(.025f, abs(value).toFloat() / peak))
                             .clip(RoundedCornerShape(4.dp)).background(if (value == 0L) colors.outlineVariant else tint))
                     }
@@ -266,5 +269,10 @@ private fun Trend(rows: List<TrendPoint>, click: (YearMonth) -> Unit) {
         Caption("  收入     ")
         Box(Modifier.size(9.dp).background(Color(0xFFF1AD58), CircleShape))
         Caption("  净支出")
+        if (rows.any { it.expense < 0L }) {
+            Spacer(Modifier.width(14.dp))
+            Box(Modifier.size(9.dp).background(colors.secondary, CircleShape))
+            Caption("  净退款")
+        }
     }
 }

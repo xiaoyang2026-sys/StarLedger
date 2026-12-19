@@ -138,8 +138,9 @@ class LedgerDatabaseTest {
         }
         val statement = StatementImport.parse(StatementFile.read(content.toByteArray()), 1)
         assertEquals(123456L, statement.rows.single().amountFen)
-        assertEquals(1, StatementImport.save(db, statement, false))
-        assertEquals(0, StatementImport.save(db, statement, false))
+        val initial = StatementImport.preview(db, statement)
+        assertEquals(1, StatementImport.save(db, initial))
+        assertEquals(0, StatementImport.save(db, initial))
     }
 
     @Test
@@ -154,5 +155,25 @@ class LedgerDatabaseTest {
         ).first().single()
         assertEquals(4, history.position)
         assertEquals(-1L, history.expense)
+    }
+
+    @Test fun selectedRowsAreRecheckedAtCommitTime() = runBlocking {
+        val automatic = TransactionEntity(amountFen = 1520, merchant = "面馆",
+            source = TransactionSource.WECHAT_AUTO, timestamp = 100000L)
+        val dao = db.transactionDao()
+        dao.insert(automatic)
+        val similar = TransactionEntity(amountFen = 1520, merchant = "面馆", timestamp = 100100L,
+            source = TransactionSource.WECHAT_FILE, externalId = "wx:1")
+        val late = similar.copy(uid = "second", amountFen = 7020, externalId = "wx:2")
+        val omitted = similar.copy(uid = "third", amountFen = 3500, externalId = "wx:3")
+        val wanted = similar.copy(uid = "fourth", amountFen = 4200, externalId = "wx:4")
+        val file = Statement(1L, TransactionSource.WECHAT_FILE, listOf(similar, late, omitted, wanted), 0)
+        val preview = StatementImport.preview(db, file)
+        assertEquals(listOf(similar), preview.possible)
+        assertEquals(3, preview.ready.size)
+        dao.insert(automatic.copy(uid = "late", amountFen = late.amountFen))
+        assertEquals(2, StatementImport.save(db, preview, setOf(omitted.uid), setOf(similar.uid)))
+        assertEquals(setOf("wx:1", "wx:4"), dao.externalIds(1).toSet())
+        assertEquals(0, StatementImport.save(db, preview, setOf(omitted.uid), setOf(similar.uid)))
     }
 }

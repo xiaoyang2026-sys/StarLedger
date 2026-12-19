@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.CallReceived
+import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,9 +64,9 @@ fun accountIcon(kind: String) = when (kind) {
     Accounts.CREDIT -> Icons.Rounded.CreditCard
     Accounts.CASH -> Icons.Rounded.Payments
     Accounts.SAVINGS -> Icons.Rounded.Savings
-    Accounts.INVESTMENT -> Icons.Rounded.ShowChart
-    Accounts.RECEIVABLE -> Icons.Rounded.CallReceived
-    Accounts.LOAN -> Icons.Rounded.CallMade
+    Accounts.INVESTMENT -> Icons.AutoMirrored.Rounded.ShowChart
+    Accounts.RECEIVABLE -> Icons.AutoMirrored.Rounded.CallReceived
+    Accounts.LOAN -> Icons.AutoMirrored.Rounded.CallMade
     else -> Icons.Rounded.MoreHoriz
 }
 
@@ -146,12 +149,13 @@ fun BackHeader(title: String, onBack: () -> Unit, end: @Composable RowScope.() -
 
 @Composable
 fun Option(
-    label: String, active: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, onClick: () -> Unit
+    label: String, active: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null,
+    compact: Boolean = false, onClick: () -> Unit
 ) {
     val foreground = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
     Row(
         modifier.clip(CircleShape).background(if (active) colors.primaryContainer else colors.surfaceVariant)
-            .semantics { selected = active }.clickable(onClick = onClick).padding(horizontal = 13.dp, vertical = 9.dp),
+            .semantics { selected = active }.clickable(onClick = onClick).padding(horizontal = if (compact) 4.dp else 13.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
     ) {
         if (icon != null) {
@@ -243,7 +247,7 @@ fun Sheet(
     content: @Composable ColumnScope.() -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(true),
-        containerColor = colors.surface) {
+        modifier = Modifier.statusBarsPadding(), containerColor = colors.surface) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
