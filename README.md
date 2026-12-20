@@ -1,8 +1,10 @@
-# 微记账 3.2.1
+# 星账本 · StarLedger
 
-一款在安卓手机上离线运行的个人记账应用。打开首页可以查看本月净支出、收入、结余、剩余预算和逐日流水，点底部的 ＋ 就能记账。账本保存到本机，手动记账和文件导入都可以在没有通知权限时使用。
+星账本是一款离线运行的 Android 个人记账应用。它支持微信、支付宝和银行账单导入，也可以在你授权后识别支付通知和微信红包。账本保存在手机上，手动记账和文件导入无需通知权限。
 
-[下载 3.2.1 安装包](https://github.com/xiaoyang2026-sys/WeChatAutoLedger/releases/tag/v3.2.1) · [直接下载并排版](https://github.com/xiaoyang2026-sys/WeChatAutoLedger/releases/download/v3.2.1/WeChatAutoLedger-3.2.1-parallel.apk)
+**[下载并排版 APK](https://github.com/xiaoyang2026-sys/StarLedger/releases/download/v3.2.1/WeChatAutoLedger-3.2.1-parallel.apk)** · [原包名版 APK](https://github.com/xiaoyang2026-sys/StarLedger/releases/download/v3.2.1/WeChatAutoLedger-3.2.1.apk) · [所有版本](https://github.com/xiaoyang2026-sys/StarLedger/releases)
+
+项目原名 WeChatAutoLedger。3.2.1 的桌面名称仍为「微记账·新版」或「微记账」。升级时请选与手机上同名的版本，先备份，直接覆盖安装。
 
 <p>
   <img src="docs/images/home.png" width="31%" alt="本月收支与账单明细">
@@ -14,7 +16,7 @@
 
 ## 选择安装包
 
-手机需要 Android 8.0 或更高版本。私有仓库的附件需要登录有访问权限的 GitHub 账号。
+手机需要 Android 8.0 或更高版本。两种安装包均可直接下载，无需登录 GitHub。
 
 | 场景 | 对应文件 |
 | --- | --- |
