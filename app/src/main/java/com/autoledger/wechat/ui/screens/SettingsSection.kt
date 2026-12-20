@@ -44,7 +44,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.autoledger.wechat.parser.PaymentParser
-import com.autoledger.wechat.parser.WeChatNotificationParser
 import com.autoledger.wechat.service.WeChatNotificationListenerService
 import com.autoledger.wechat.service.WeChatPayAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -65,12 +64,14 @@ internal fun SettingsTab(
     vm: LedgerViewModel, report: MonthReport, pending: Int, access: Boolean,
     connected: Boolean, page: (Page) -> Unit, lock: (Boolean) -> Unit
 ) {
+    val screen by WeChatPayAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val status = when {
         !vm.automation -> "已暂停"
-        !access -> "待授权"
-        !connected -> "待连接"
         vm.sources.isEmpty() -> "未选来源"
-        else -> "使用中"
+        access && connected -> "使用中"
+        screen && WeChatNotificationListenerService.WECHAT_PACKAGE in vm.sources -> "页面识别中"
+        !access -> "待授权"
+        else -> "待连接"
     }
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
@@ -80,7 +81,7 @@ internal fun SettingsTab(
             Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("我的", fontSize = 25.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Caption("微记账 3.2.1")
+                Caption("星账本 · ${appVersion}")
             }
         }
         item {
@@ -111,6 +112,8 @@ internal fun SettingsTab(
                 Spacer(Modifier.height(12.dp))
                 ToggleLine("隐私锁", "回到应用时验证系统身份", vm.privacyLock, lock)
                 ToggleLine("隐藏金额", "遮住总览、明细、通知和桌面组件的金额", vm.hidden) { vm.toggleHidden() }
+                HorizontalDivider(color = colors.outlineVariant)
+                MenuLine("关于星账本", Icons.Rounded.Info, "使用指南、权限说明与版本更新") { page(Page.ABOUT) }
             }
         }
     }
@@ -136,6 +139,7 @@ internal fun DetailPage(
 ) {
     BackHeader(page.title, onBack)
     when (page) {
+        Page.ABOUT -> AboutPage(vm)
         Page.ANNUAL -> AnnualPage(vm, report, onBack)
         Page.AUTOMATION -> AutomationPage(vm, files)
         Page.BOOKS -> BooksPage(vm, report, books)
@@ -198,10 +202,10 @@ private fun AutomationPage(vm: LedgerViewModel, files: (LedgerFile) -> Unit) {
     ) {
         item {
             Panel {
-                ToggleLine("自动记录收支", "仅处理你选中的来源，记入当前账本。", vm.automation, vm::toggleAutomation)
+                ToggleLine("自动记录收支", "记入当前账本。手动记账和导入账单无需开启。", vm.automation, vm::toggleAutomation)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                 MenuLine("通知读取权限", Icons.Rounded.NotificationsActive,
-                    if (!access) "系统授权后才能读取支付通知" else if (connected) "监听服务已连接" else "等待系统连接",
+                    if (!access) "授权后，星账本只处理所选应用的通知" else if (connected) "监听服务已连接" else "等待系统连接",
                     if (access) "查看" else "去开启") { settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
                 if (access && !connected) {
                     TextButton({ WeChatNotificationListenerService.triggerRebind(context); vm.show("已申请重新连接") }) {
@@ -225,24 +229,24 @@ private fun AutomationPage(vm: LedgerViewModel, files: (LedgerFile) -> Unit) {
                 MenuLine("银行及其他支付应用", Icons.Rounded.AccountBalance,
                     "识别后先放入待确认，避免重复记账", "已选 ${extra.size}") { showSources = true }
                 if (wechat in vm.sources) {
-                    MenuLine("微信红包与商户识别", Icons.Rounded.Visibility, "在无障碍设置中开启。没有支付通知时也能辅助记账",
+                    MenuLine("微信红包与商户识别", Icons.Rounded.Visibility, "可选。读取微信可见的支付与红包信息，仅在本机匹配",
                         if (screen) "已连接" else "去设置", colors.secondary) {
                         settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Caption("付款应用需要显示通知详情。被系统隐藏或缺少交易金额的通知可能无法识别，可从账单文件补录。")
+                Caption("通知隐藏金额时，可手动补记或导入账单。")
             }
         }
         if (wechat in vm.sources) item {
             Panel {
-                TitleRow("收发微信红包")
-                ToggleLine("收红包提醒", "收到红包时发静默提醒。需允许记账提醒，未拆开不计收入。", vm.packetReminder, vm::setIncomingReminder)
-                Caption("收红包后请在显示本人到账金额的页面停留片刻。只记自己领到的金额，旧详情或信息不全时请查看待确认。")
+                TitleRow("微信红包与账单补全")
+                ToggleLine("收红包提醒", "需允许记账提醒。未拆开的红包只提醒，不计收入。", vm.packetReminder, vm::setIncomingReminder)
+                Caption("领取后，在显示本人到账金额的页面停留片刻。群红包只记自己领到的金额。")
                 Spacer(Modifier.height(8.dp))
-                Caption("发红包后直接回聊天页，应用会核对总额和自己新发的红包卡片。无法确认时先放入待确认，不计入支出。")
+                Caption("发出后返回聊天页。若账本中没有记录，先查看「待确认交易」。")
                 Spacer(Modifier.height(8.dp))
-                Caption("只有“微信支付”的账单，可打开微信支付消息，停在显示时间、商户和金额的卡片上。也可以选一张截图，先预览再补全。")
+                Caption("商户只显示“微信支付”时，打开对应的付款卡片或选择截图补全。")
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(vm::addReceivedPacket, Modifier.weight(1f)) { Text("补记收红包") }
@@ -253,10 +257,6 @@ private fun AutomationPage(vm: LedgerViewModel, files: (LedgerFile) -> Unit) {
         }
         item {
             Panel {
-                TitleRow("识别测试")
-                Caption("示例会打开编辑页，保存后才会计入账本。")
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(vm::previewExample, Modifier.fillMaxWidth()) { Text("模拟微信付款") }
                 TitleRow("最近的处理结果", if (logs.isNotEmpty()) "清空" else null) {
                     WeChatNotificationListenerService.clearLogs()
                 }

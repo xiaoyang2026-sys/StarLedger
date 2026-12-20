@@ -1,16 +1,27 @@
-name: Build Android APK
+name: StarLedger · Android
 
 on:
   push:
     branches: [ main, master ]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/build-apk.yml'
+      - '!**/*.md'
   workflow_dispatch:
     inputs:
+      unsigned_release:
+        description: '生成两个未签名的正式版 APK，供维护者下载后在本地签名'
+        type: boolean
+        default: false
       device_tests:
-        description: 'Run isolated Android device tests instead of publishing a debug build'
+        description: '在临时 Android 15 模拟器上运行设备测试'
         type: boolean
         default: false
       upgrade_to:
-        description: 'Optional published version to install over 3.0.0, e.g. 3.1.0'
+        description: '可选。填写已发布的版本号（如 3.2.2），同时测试两种 3.0.0 安装包的覆盖升级'
         required: false
         type: string
 
@@ -19,14 +30,16 @@ permissions:
 
 jobs:
   build:
-    if: ${{ !inputs.device_tests }}
-    permissions:
-      contents: write
+    name: 单元测试与调试包
+    if: github.event_name == 'push' || (!inputs.unsigned_release && !inputs.device_tests && inputs.upgrade_to == '')
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -39,36 +52,55 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run ledger and notification unit tests
-        run: gradle testDebugUnitTest --stacktrace
-
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Run unit tests and assemble the debug APK
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk WeChatAutoLedger.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk StarLedger-debug.apk
 
-      - name: Upload APK artifact
+      - name: Upload debug APK to the workflow run
         uses: actions/upload-artifact@v4
         with:
-          name: WeChatAutoLedger-APK
-          path: WeChatAutoLedger.apk
-          retention-days: 30
+          name: StarLedger-debug
+          path: StarLedger-debug.apk
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Publish Release for GitHub Mobile download
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  release-files:
+    name: 生成未签名安装包
+    if: github.event_name == 'workflow_dispatch' && inputs.unsigned_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build the two release variants without a signing key
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest WeChatAutoLedger.apk --clobber
-          else
-            gh release create latest WeChatAutoLedger.apk \
-              --title "微记账 最新版 (Latest)" \
-              --notes "在手机 GitHub App 中直接点击下方的 WeChatAutoLedger.apk 即可下载安装。"
-          fi
+          set -euo pipefail
+          mkdir unsigned
+          gradle testDebugUnitTest assembleRelease -PparallelInstall=true --max-workers=2 --stacktrace
+          cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/StarLedger-parallel-unsigned.apk
+          gradle assembleRelease --max-workers=2 --stacktrace
+          cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/StarLedger-unsigned.apk
+          (cd unsigned && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StarLedger-unsigned
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 1
 
   android-check:
-    if: github.event_name == 'workflow_dispatch' && inputs.device_tests
+    name: 设备与升级检查
+    if: github.event_name == 'workflow_dispatch' && !inputs.unsigned_release && (inputs.device_tests || inputs.upgrade_to != '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -86,13 +118,18 @@ jobs:
         if: inputs.upgrade_to != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           NEXT_VERSION: ${{ inputs.upgrade_to }}
         run: |
           set -euo pipefail
-          [[ "$NEXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ ! "$NEXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+             ! printf '3.1.0\n%s\n' "$NEXT_VERSION" | sort -V -C; then
+            echo "::error::请填写 3.1.0 起的已发布版本号，例如 3.2.2"
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/ledger-apks"
           for version in 3.0.0 "$NEXT_VERSION"; do
-            gh release download "v$version" --pattern "*.apk" --dir "$RUNNER_TEMP/ledger-apks"
+            gh release download "v$version" --pattern "*-$version.apk" --pattern "*-$version-parallel.apk" --dir "$RUNNER_TEMP/ledger-apks"
           done
       - name: Unit tests and debug device test APKs
         # Release this job's dependency cache before allocating the emulator's data image.
@@ -111,7 +148,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-verification
+          name: StarLedger-android-verification
           retention-days: 7
           path: |
             app/build/reports/tests/testDebugUnitTest/

@@ -13,13 +13,13 @@ android {
         applicationId = "com.autoledger.wechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "3.2.1"
+        versionCode = 14
+        versionName = "3.2.2"
         manifestPlaceholders["ledgerLabel"] = "@string/app_name"
         if (providers.gradleProperty("parallelInstall").orNull == "true") {
             applicationIdSuffix = ".next"
             versionNameSuffix = "-parallel"
-            manifestPlaceholders["ledgerLabel"] = "微记账·新版"
+            manifestPlaceholders["ledgerLabel"] = "星账本·新版"
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -46,6 +46,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

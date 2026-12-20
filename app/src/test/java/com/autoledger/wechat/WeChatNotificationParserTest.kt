@@ -30,10 +30,10 @@ class WeChatNotificationParserTest {
 
     @Test
     fun parseVoucherCardWithPayeeLabel() {
-        val screenTexts = listOf("微信支付凭证", "使用零钱支付", "¥ 0.10", "收款方", "帅哥她姐", "交易状态", "支付成功，对方已收款")
+        val screenTexts = listOf("微信支付凭证", "使用零钱支付", "¥ 0.10", "收款方", "清风小铺", "交易状态", "支付成功，对方已收款")
         val info = WeChatPayAccessibilityService.parsePaySuccessTexts(screenTexts)
         assertNotNull(info)
-        assertEquals("帅哥她姐", info!!.merchant)
+        assertEquals("清风小铺", info!!.merchant)
         assertEquals(0.10, info.amount, 0.001)
     }
 
@@ -106,8 +106,8 @@ class WeChatNotificationParserTest {
 
     @Test
     fun extractPrePayeeFromQrScanScreen() {
-        val qrTexts = listOf("付款给", "帅哥他妈", "付款金额", "¥", "添加付款备注")
-        assertEquals("帅哥他妈", WeChatPayAccessibilityService.parsePrePayeeTexts(qrTexts))
+        val qrTexts = listOf("付款给", "麦田面包房", "付款金额", "¥", "添加付款备注")
+        assertEquals("麦田面包房", WeChatPayAccessibilityService.parsePrePayeeTexts(qrTexts))
 
         val singleLineTexts = listOf("付款给 瑞幸咖啡", "金额", "添加付款备注")
         assertEquals("瑞幸咖啡", WeChatPayAccessibilityService.parsePrePayeeTexts(singleLineTexts))

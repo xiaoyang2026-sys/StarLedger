@@ -1,4 +1,4 @@
-"""Exercise the signed releases via system UI on the CI-only disposable AVD."""
+"""Exercise StarLedger upgrades from the last pre-3.1 release on a disposable AVD."""
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -74,8 +74,18 @@ def launch(package):
     wait_node("记一笔")
 
 
+def release_filename(version, suffix):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or suffix not in ("", "-parallel"):
+        raise ValueError("Unexpected APK version or variant")
+    # The Android IDs and signing certificate were retained across the rename.
+    prefix = "StarLedger" if tuple(map(int, version.split("."))) >= (3, 2, 2) else "WeChatAutoLedger"
+    return f"{prefix}-{version}{suffix}.apk"
+
+
 def verify_apk(package, version, suffix):
-    apk = Path(os.environ["RUNNER_TEMP"]) / "ledger-apks" / f"WeChatAutoLedger-{version}{suffix}.apk"
+    apk = Path(os.environ["RUNNER_TEMP"]) / "ledger-apks" / release_filename(version, suffix)
+    if not apk.is_file():
+        raise FileNotFoundError(f"Missing signed asset {apk.name} in release v{version}")
     fingerprint = "29cc08b49de511b14657f4f42d4ae22cf30ee358ef324dfa59b0fc21b7c6b1dd"
     signature = run("apksigner", "verify", "--print-certs", str(apk))
     # CLI headings can differ across Android SDK versions. Compare the certificate
@@ -90,11 +100,18 @@ def verify_apk(package, version, suffix):
     if certificates != {fingerprint}:
         raise RuntimeError(f"{apk.name} signing certificate mismatch. Expected {fingerprint}, found {certificates or 'no SHA-256 certificate entry'}")
     manifest = run("aapt", "dump", "badging", str(apk))
-    assert f"package: name='{package}'" in manifest, manifest[:160]
-    assert f"versionName='{version}{suffix}'" in manifest, manifest[:160]
-    assert "application-debuggable" not in manifest and "android.permission.INTERNET" not in manifest
+    if f"package: name='{package}'" not in manifest or f"versionName='{version}{suffix}'" not in manifest:
+        raise RuntimeError(f"{apk.name} has an unexpected package or version: {manifest[:160]}")
+    if "application-debuggable" in manifest or "android.permission.INTERNET" in manifest:
+        raise RuntimeError(f"{apk.name} permits debugging or network access")
+    if apk.name.startswith("StarLedger-"):
+        label = "星账本·新版" if suffix else "星账本"
+        if f"application-label:'{label}'" not in manifest:
+            raise RuntimeError(f"{apk.name} should use the launcher label {label}")
     print(f"Verified {apk.name}, {package}, release certificate, offline permissions")
-    assert "Success" in adb("install", "-r", str(apk))
+    install = adb("install", "-r", str(apk))
+    if "Success" not in install:
+        raise RuntimeError(f"{apk.name} install failed: {install}")
 
 
 def check_upgrade(package, suffix):
@@ -188,7 +205,8 @@ def check_import(stamp):
 
 
 if __name__ == "__main__":
-    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or adb("emu", "avd", "name").splitlines()[0] != "ledger_ci":
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or adb("emu", "avd", "name").splitlines()[:1] != ["ledger_ci"]):
         raise RuntimeError("An ephemeral CI device is required")
     results = Path("device-results")
     errors = []

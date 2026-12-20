@@ -376,15 +376,6 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!enabled) WeChatPayAccessibilityService.clearPending()
     }
 
-    fun previewExample() {
-        val tx = WeChatNotificationParser.parse("微信支付", "向瑞幸咖啡付款15.90元") ?: return
-        val sample = TransactionEntity(
-            ledgerId = selection.value.id, merchant = tx.merchant, amountFen = tx.amountFen,
-            category = tx.category, accountId = Accounts.WECHAT, note = "模拟微信通知"
-        )
-        create(LocalDate.now(), sample)
-    }
-
     private fun fileAction(block: suspend () -> Unit) {
         if (fileBusy) return
         fileBusy = true

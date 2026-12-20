@@ -43,7 +43,7 @@ private val Night = darkColorScheme(
 )
 
 @Composable
-fun WeChatAutoLedgerTheme(themeMode: String, content: @Composable () -> Unit) {
+fun StarLedgerTheme(themeMode: String, content: @Composable () -> Unit) {
     val dark = when (themeMode) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false

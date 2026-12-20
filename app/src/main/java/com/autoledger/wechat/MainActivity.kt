@@ -35,7 +35,7 @@ import com.autoledger.wechat.service.LedgerNotificationHelper
 import com.autoledger.wechat.ui.LedgerFile
 import com.autoledger.wechat.ui.LedgerViewModel
 import com.autoledger.wechat.ui.screens.LedgerApp
-import com.autoledger.wechat.ui.theme.WeChatAutoLedgerTheme
+import com.autoledger.wechat.ui.theme.StarLedgerTheme
 import com.autoledger.wechat.widget.LedgerWidgetProvider
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -83,7 +83,7 @@ class MainActivity : FragmentActivity() {
         )
         if (!model.privacyLock) handleAction(intent)
         setContent {
-            WeChatAutoLedgerTheme(themeMode = model.themeMode) {
+            StarLedgerTheme(themeMode = model.themeMode) {
                 val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
                 SideEffect {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -152,7 +152,7 @@ class MainActivity : FragmentActivity() {
         val title = when (setting) {
             true -> "开启隐私锁"
             false -> "关闭隐私锁"
-            null -> "解锁微记账"
+            null -> "解锁星账本"
         }
         changeLock = setting
         authenticating = true
@@ -181,8 +181,8 @@ private fun filePicker(model: LedgerViewModel): (LedgerFile, LedgerBookEntity) -
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         try {
             when (operation) {
-                LedgerFile.CSV -> csv.launch("微记账_明细_$stamp.csv")
-                LedgerFile.BACKUP -> backup.launch("微记账_备份_$stamp.json")
+                LedgerFile.CSV -> csv.launch("星账本_明细_$stamp.csv")
+                LedgerFile.BACKUP -> backup.launch("星账本_备份_$stamp.json")
                 LedgerFile.PHOTO -> open.launch(arrayOf("image/*"))
                 LedgerFile.RESTORE, LedgerFile.STATEMENT -> open.launch(arrayOf("*/*"))
             }
@@ -200,7 +200,7 @@ private fun LockScreen(unlock: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Image(painterResource(R.drawable.ledger_planet), null, Modifier.width(150.dp))
-        Text("微记账已锁定", color = MaterialTheme.colorScheme.onBackground,
+        Text("星账本已锁定", color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Button(onClick = unlock) {
             Icon(Icons.Rounded.Fingerprint, null)

@@ -47,7 +47,7 @@ object LedgerNotificationHelper {
         ensureChannel(context)
         val hidden = AppPrefs.isPrivate(context)
         val title = when {
-            hidden -> "微记账提醒"
+            hidden -> "星账本提醒"
             opened -> "红包金额还未显示"
             else -> "收到微信红包"
         }
@@ -99,7 +99,7 @@ object LedgerNotificationHelper {
             hidden -> "已记录一笔交易"
             else -> "已记${TransactionType.labels[transaction.type]} · ${transaction.category}"
         }
-        val body = if (hidden) "打开微记账查看详情" else
+        val body = if (hidden) "打开星账本查看详情" else
             "${transaction.merchant} · ¥${Money.format(transaction.amountFen)}"
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)

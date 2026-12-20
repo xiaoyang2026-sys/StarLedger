@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "WeChatAutoLedger"
+rootProject.name = "StarLedger"
 include(":app")

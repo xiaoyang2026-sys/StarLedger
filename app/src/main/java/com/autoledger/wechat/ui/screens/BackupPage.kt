@@ -65,7 +65,7 @@ internal fun BackupPage(vm: LedgerViewModel, report: MonthReport, files: (Ledger
                 MenuLine("导出 CSV", Icons.Rounded.TableChart, "可在 Excel 查看已入账的明细", tint = colors.tertiary) {
                     if (!vm.fileBusy) files(LedgerFile.CSV)
                 }
-                Caption("导出文件包含明文金额和备注，请选择私密的保存位置。")
+                Caption("备份和 CSV 未加密，旧账本可能含通知原文。请妥善保存，勿上传到公开问题区。")
             }
         }
     }

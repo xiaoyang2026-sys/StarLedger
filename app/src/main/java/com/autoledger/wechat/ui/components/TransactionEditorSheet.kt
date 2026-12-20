@@ -191,7 +191,9 @@ fun TransactionEditorSheet(
                                 } else {
                                     if (before == TransactionType.TRANSFER) account = seed.accountId
                                     val available = categories(id, custom)
-                                    if (category !in available) category = available.first()
+                                    if (category !in available) {
+                                        category = if (id == TransactionType.INCOME) "其他" else available.first()
+                                    }
                                 }
                             }
                         }

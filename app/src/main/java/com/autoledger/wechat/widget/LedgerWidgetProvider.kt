@@ -64,7 +64,7 @@ class LedgerWidgetProvider : AppWidgetProvider() {
                 else -> "本月剩余预算"
             }
             val amount = if (book.budgetFen == 0L) monthNet else kotlin.math.abs(remaining)
-            views.setTextViewText(R.id.widget_title, if (hidden) "微记账" else "微记账 · ${book.name}")
+            views.setTextViewText(R.id.widget_title, if (hidden) "星账本" else "星账本 · ${book.name}")
             views.setTextViewText(R.id.widget_primary_label, label)
             views.setTextViewText(R.id.widget_primary_value, if (hidden) "••••••" else "¥ ${Money.format(amount)}")
             views.setTextViewText(

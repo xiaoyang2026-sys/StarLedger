@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# This script uses a dedicated AVD on an ephemeral GitHub runner only.
+# StarLedger device tests use an isolated AVD with synthetic transactions.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+  echo 'Use the StarLedger Android workflow on a GitHub-hosted runner.' >&2
+  exit 1
+fi
 : "${RUNNER_TEMP:?}" "${ANDROID_HOME:?}"
 export ANDROID_AVD_HOME="$RUNNER_TEMP/ledger-avd"
-# Use the same tool version that verified the locally signed releases.
-build_tools="$ANDROID_HOME/build-tools/34.0.0"
-export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$build_tools:$PATH"
+build_tools_version=34.0.0
+export PATH="$ANDROID_HOME/build-tools/$build_tools_version:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 mkdir -p "$ANDROID_AVD_HOME" device-results
 if [[ ! -w /dev/kvm ]]; then
   sudo chown "$(id -u)" /dev/kvm
 fi
 image='system-images;android-35;google_apis;x86_64'
-sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;34.0.0' >device-results/sdk.log
+sdkmanager "$image" 'emulator' 'platform-tools' "build-tools;$build_tools_version" >device-results/sdk.log
 echo no | avdmanager create avd -n ledger_ci -k "$image" -d pixel_5
 # Avoid allocating the phone profile's full data partition on small runners.
 sed -i '/^disk.dataPartition.size[[:space:]]*=/d' "$ANDROID_AVD_HOME/ledger_ci.avd/config.ini"
@@ -29,8 +31,12 @@ for ((i=0; i<150; i++)); do
   kill -0 "$emulator_pid" || { tail -n50 device-results/emulator.log; exit 1; }
   sleep 2
 done
-[[ $(device shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
-[[ $(device emu avd name | head -n1 | tr -d '\r') == ledger_ci ]]
+if [[ $(device shell getprop sys.boot_completed | tr -d '\r') != 1 ]]; then
+  tail -n50 device-results/emulator.log
+  echo 'Android did not finish booting within five minutes.' >&2
+  exit 1
+fi
+[[ $(device emu avd name | sed -n '1p' | tr -d '\r') == ledger_ci ]]
 device shell wm size 720x1560
 device shell wm density 280
 device shell input keyevent 82
@@ -48,7 +54,7 @@ device logcat -b crash -d >device-results/instrumentation-crashes.log
 if [[ -n "${NEXT_VERSION:-}" ]]; then
   device uninstall com.autoledger.wechat.test
   device uninstall com.autoledger.wechat
-  python3 -u tests/release-smoke.py | tee device-results/upgrades.log || status=1
+  python3 -u tests/release-smoke.py 2>&1 | tee device-results/upgrades.log || status=1
   device logcat -b crash -d >device-results/upgrade-crashes.log
 fi
 exit "$status"

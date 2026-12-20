@@ -61,6 +61,8 @@ internal fun LedgerHome(
     val receivedPacket by IncomingPacketHints.current.collectAsStateWithLifecycle()
     val packetHint by WeChatPayAccessibilityService.packetHint.collectAsStateWithLifecycle()
     val screenService by WeChatPayAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val identifying = vm.automation && vm.sources.isNotEmpty() && (access && connected ||
+        screenService && com.autoledger.wechat.service.WeChatNotificationListenerService.WECHAT_PACKAGE in vm.sources)
     val upcoming = bills.firstOrNull { it.subscription.enabled && !it.recordedThisMonth && it.daysAway <= 2L }
     val state = rememberLazyListState()
     val section = "${report.book.id}:${report.month}"
@@ -83,7 +85,7 @@ internal fun LedgerHome(
             ) {
                 HomeShortcut(
                     Icons.Rounded.Bolt, "自动记账",
-                    if (vm.automation && (access && connected || screenService)) colors.primary else colors.tertiary
+                    if (identifying) colors.primary else colors.tertiary
                 ) { page(Page.AUTOMATION) }
                 ShortcutDivider()
                 HomeShortcut(Icons.Rounded.CalendarMonth, "账单日历", colors.secondary, calendar)
@@ -162,10 +164,10 @@ internal fun LedgerHome(
                     ) {
                         RoundIcon(Icons.Rounded.EditNote, colors.primary, Modifier.size(50.dp))
                         Text("这个月还没有账单", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Caption(if (access && vm.automation) "可以先手动记一笔，也可以导入历史账单" else "开启自动记账，或手动添加第一笔交易")
+                        Caption(if (identifying) "可以先手动记一笔，也可以导入历史账单" else "开启自动记账，或手动添加第一笔交易")
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton({ vm.create() }) { Text("手动记账") }
-                            if (!access || !vm.automation) {
+                            if (!identifying) {
                                 Button({ page(Page.AUTOMATION) }) { Text("开启自动记账") }
                             } else Button({ files(LedgerFile.STATEMENT) }) { Text("导入账单") }
                         }
