@@ -95,7 +95,14 @@ jobs:
             gh release download "v$version" --pattern "*.apk" --dir "$RUNNER_TEMP/ledger-apks"
           done
       - name: Unit tests and debug device test APKs
-        run: gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest --max-workers=2 --stacktrace
+        # Release this job's dependency cache before allocating the emulator's data image.
+        shell: python
+        run: |
+          import subprocess, tempfile
+          with tempfile.TemporaryDirectory() as cache:
+              subprocess.run(["gradle", "--no-daemon", "--gradle-user-home", cache,
+                              "testDebugUnitTest", "assembleDebug", "assembleDebugAndroidTest",
+                              "--max-workers=2", "--stacktrace"], check=True)
       - name: Verify on a disposable Android 15 emulator
         env:
           NEXT_VERSION: ${{ inputs.upgrade_to }}
