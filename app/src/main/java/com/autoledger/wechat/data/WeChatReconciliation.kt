@@ -64,7 +64,7 @@ object WeChatReconciliation {
             val start = evidence.timestamp - if (slip.time == null) 120_000L else 30_000L
             val end = evidence.timestamp + if (slip.time == null) 0 else 89_999L
             // Check all sources, including pending and manual rows, before filling a name or suggesting a packet.
-            val nearby = dao.within(book, start, end).filter { it.amountFen == slip.amountFen && it.type == TransactionType.EXPENSE }
+            val nearby = dao.within(book, start, end).filter { it.amountFen == slip.amountFen && it.type == evidence.type }
             if (nearby.isEmpty() && slip.packet && slip.date != null && slip.time != null) {
                 // Historical packet details without a corresponding row go to review, never straight to spending.
                 dao.insert(evidence.copy(source = TransactionSource.WECHAT_AUTO, pending = true, screenMatched = true))

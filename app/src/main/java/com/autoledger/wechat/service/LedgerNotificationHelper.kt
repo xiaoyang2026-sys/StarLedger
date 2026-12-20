@@ -34,6 +34,42 @@ object LedgerNotificationHelper {
         manager.createNotificationChannel(channel)
     }
 
+    private const val PACKET_HINT = -3201
+
+    fun dismissPacketHint(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(PACKET_HINT)
+    }
+
+    fun showPacketHint(context: Context, opened: Boolean) {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        ensureChannel(context)
+        val hidden = AppPrefs.isPrivate(context)
+        val title = when {
+            hidden -> "微记账提醒"
+            opened -> "红包金额还未显示"
+            else -> "收到微信红包"
+        }
+        val text = when {
+            hidden -> "打开应用核对收支"
+            opened -> "请停留在显示本人金额的红包详情，或到首页补记"
+            else -> "请在微信拆开，显示本人到账金额后再记收入"
+        }
+        val action = PendingIntent.getActivity(context, PACKET_HINT, Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notice = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+            .setSilent(true).setTimeoutAfter(180_000L).setAutoCancel(true).setContentIntent(action).build()
+        try {
+            NotificationManagerCompat.from(context).notify(PACKET_HINT, notice)
+        } catch (_: SecurityException) {
+            // The in-app reminder remains usable without system notification access.
+        }
+    }
+
     fun showRecordedNotification(context: Context, transaction: TransactionEntity) {
         ensureChannel(context)
 

@@ -8,6 +8,8 @@ import android.os.Looper
 import com.autoledger.wechat.data.Accounts
 import com.autoledger.wechat.data.WeChatReconciliation
 import com.autoledger.wechat.parser.PacketResult
+import com.autoledger.wechat.parser.IncomingPacket
+import com.autoledger.wechat.parser.IncomingPacketFlow
 import com.autoledger.wechat.parser.RedPacketFlow
 import com.autoledger.wechat.parser.RedPacketPage
 import com.autoledger.wechat.parser.WeChatReceipts
@@ -35,6 +37,10 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     }
 
     private val packets = RedPacketFlow()
+    private val incoming = IncomingPacketFlow()
+    private var claimCheck: Runnable? = null
+    private var promptAt: Long? = null
+    private var claimMessageWasVisible = false
     private val handler = Handler(Looper.getMainLooper())
     private var recheck: Runnable? = null
     private var lastCards = 0
@@ -55,6 +61,14 @@ class WeChatPayAccessibilityService : AccessibilityService() {
             event.source?.let { node -> !node.isPassword && !node.isEditable &&
                 (RedPacketPage.isSendButton(node.text?.toString().orEmpty()) ||
                     RedPacketPage.isSendButton(node.contentDescription?.toString().orEmpty())) } == true)
+        val open = click && (event.text.any { IncomingPacket.isOpen(it.toString()) } ||
+            IncomingPacket.isOpen(event.contentDescription?.toString().orEmpty()) ||
+            event.source?.let { node -> !node.isPassword && !node.isEditable &&
+                (IncomingPacket.isOpen(node.text?.toString().orEmpty()) || IncomingPacket.isOpen(node.contentDescription?.toString().orEmpty())) } == true)
+        if (open && (promptAt?.let { now - it in 0L..60_000L } == true || IncomingPacketHints.recent(book, now) ||
+                event.className?.contains("LuckyMoney", ignoreCase = true) == true)) {
+            armIncoming(book, now)
+        }
         if (submit && packets.active(book, now)) packets.compose(book, now, null, true)
         val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
         if (root.packageName?.toString() != WECHAT) return
@@ -62,12 +76,19 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         val texts = snapshot.lines
         if (RedPacketPage.isComposer(texts)) {
             stopCheck()
+            clearIncoming()
             clearPending()
             packets.compose(book, now, RedPacketPage.amount(texts) ?: snapshot.amountField, submit)
             lastScreen = null
             return
         }
         if (snapshot.chat != null) {
+            val newCard = incoming.chat(book, now, snapshot.chat)
+            if (newCard) IncomingPacketHints.show(applicationContext, book)
+            if (snapshot.claimedMessage && !claimMessageWasVisible && (IncomingPacketHints.recent(book, now) || incoming.justOpened(book, now))) {
+                IncomingPacketHints.show(applicationContext, book, opened = true)
+            }
+            claimMessageWasVisible = snapshot.claimedMessage
             val wasActive = packets.active(book, now)
             val result = packets.chat(book, now, snapshot.chat, settled = false)
             if (result != null) {
@@ -92,6 +113,46 @@ class WeChatPayAccessibilityService : AccessibilityService() {
             }
             lastScreen = null
             return
+        }
+        val packetWindow = event.className?.contains("LuckyMoney", ignoreCase = true) == true
+        val packetText = texts.any { "红包" in it }
+        val claimContext = packetWindow || incoming.justOpened(book, now) ||
+            (IncomingPacketHints.recent(book, now) && texts.any(IncomingPacket::isDeposit) &&
+                texts.none { it.contains("转账") || it.contains("退款") || it.contains("提现") })
+        if (claimContext || packetText) {
+            val claimed = IncomingPacket.receipt(texts, packetWindow = claimContext)
+            if (claimed != null) {
+                stopCheck()
+                stopClaimCheck()
+                promptAt = null
+                val decision = incoming.decide(book, now, claimed, IncomingPacketHints.recent(book, now))
+                if (decision != IncomingPacketFlow.Decision.IGNORE) {
+                    IncomingPacketHints.clear(applicationContext, book, recorded = true)
+                    val zone = java.time.ZoneId.systemDefault()
+                    val time = java.time.ZonedDateTime.now(zone)
+                    val evidence = claimed.asRow(book, time.toLocalDate(), zone, time.toLocalTime())
+                    val tx = ParsedWeChatTransaction(claimed.amountFen, TransactionType.INCOME, "微信红包", "转账红包")
+                    val capture = Capture(tx, CaptureKind.PACKET, evidence.timestamp, accountId = evidence.accountId,
+                        verifyFirst = decision == IncomingPacketFlow.Decision.REVIEW, externalId = evidence.externalId)
+                    serviceScope.launch { WeChatNotificationListenerService.process(applicationContext, capture, book) }
+                }
+                return
+            }
+            if (texts.any(IncomingPacket::isExpired) && (packetWindow || packetText)) {
+                clearIncoming()
+                IncomingPacketHints.clear(applicationContext, book)
+                return
+            }
+            if (IncomingPacket.isPrompt(texts)) {
+                promptAt = now
+                if (open) armIncoming(book, now)
+                else if (!IncomingPacketHints.recent(book, now)) IncomingPacketHints.show(applicationContext, book)
+                return
+            }
+            if (packetText && texts.any(IncomingPacket::isDeposit) && !texts.any(IncomingPacket::isOutgoing)) {
+                if (claimCheck == null) armIncoming(book, now, false)
+                return
+            }
         }
         if (RedPacketPage.failed(texts) || texts.any { it in setOf("已取消", "支付已取消", "转账失败", "取消成功") }) {
             clearState()
@@ -156,6 +217,31 @@ class WeChatPayAccessibilityService : AccessibilityService() {
         serviceScope.launch { WeChatNotificationListenerService.process(applicationContext, capture, book) }
     }
 
+    private fun armIncoming(book: Long, now: Long, observedOpen: Boolean = true) {
+        if (observedOpen) incoming.open(book, now)
+        stopClaimCheck()
+        val delayed = Runnable {
+            if (enabled() && AppPrefs.getActiveLedgerId(this) == book) {
+                IncomingPacketHints.show(applicationContext, book, opened = true)
+            }
+            claimCheck = null
+        }
+        claimCheck = delayed
+        handler.postDelayed(delayed, 2400)
+    }
+
+    private fun stopClaimCheck() {
+        claimCheck?.let { handler.removeCallbacks(it) }
+        claimCheck = null
+    }
+
+    private fun clearIncoming() {
+        incoming.clear()
+        promptAt = null
+        claimMessageWasVisible = false
+        stopClaimCheck()
+    }
+
     private fun enabled() = AppPrefs.automationEnabled(this) && WECHAT in AppPrefs.sources(this)
 
     private fun paymentAccount(lines: List<String>): String? {
@@ -189,6 +275,7 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     }
 
     private fun clearState() {
+        clearIncoming()
         packets.clear()
         stopCheck()
         clearPending()

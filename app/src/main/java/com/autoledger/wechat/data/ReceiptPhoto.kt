@@ -12,10 +12,12 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /** Keep only parsed fields while the preview is open. The selected image never becomes an attachment. */
-data class ReceiptPhoto(val slips: List<WeChatSlip>, val day: LocalDate) {
+data class ReceiptPhoto(val slips: List<WeChatSlip>, val day: LocalDate,
+    val fallbackTime: java.time.LocalTime = java.time.LocalTime.now().withNano(0).withSecond(0)) {
+    val missingTime get() = slips.any { it.time == null }
     val missingDate get() = slips.any { it.date == null }
     fun statement(book: Long, zone: ZoneId = ZoneId.systemDefault()) = Statement(
-        book, TransactionSource.WECHAT_FILE, slips.map { it.asRow(book, day, zone) }, 0, photo = this
+        book, TransactionSource.WECHAT_FILE, slips.map { it.asRow(book, day, zone, fallbackTime) }, 0, photo = this
     )
 
     companion object {
@@ -48,8 +50,8 @@ data class ReceiptPhoto(val slips: List<WeChatSlip>, val day: LocalDate) {
                 reader.close()
             }
             val day = LocalDate.now()
-            val slips = WeChatReceipts.parse(lines, day, screenshot = true).filter { it.time != null }
-            if (slips.isEmpty()) throw StatementFormatException("请选带时间、商户、支付方式和金额的微信支付卡片，或发出红包的账单详情")
+            val slips = WeChatReceipts.parse(lines, day, screenshot = true).filter { it.time != null || it.incoming }
+            if (slips.isEmpty()) throw StatementFormatException("请选带时间、商户、支付方式和金额的微信支付卡片，或显示本人领取金额的红包详情")
             return ReceiptPhoto(slips, day)
         }
     }

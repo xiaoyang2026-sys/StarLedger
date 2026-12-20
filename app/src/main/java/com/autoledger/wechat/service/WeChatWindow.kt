@@ -4,13 +4,15 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import com.autoledger.wechat.data.Money
 import com.autoledger.wechat.parser.PacketBubbleState
+import com.autoledger.wechat.parser.IncomingPacket
 import com.autoledger.wechat.parser.RedPacketPage
 
 /** One bounded pass over the visible WeChat window. Never interact with a control. */
 internal data class WeChatWindow(
     val lines: List<String>,
     val chat: PacketBubbleState?,
-    val amountField: Long?
+    val amountField: Long?,
+    val claimedMessage: Boolean = false
 ) {
     companion object {
         private val amountLabels = setOf("总金额", "红包总金额", "单个金额", "金额", "红包金额")
@@ -87,13 +89,14 @@ internal data class WeChatWindow(
             collect(root, 0)
             val isChat = control || (hasFace && (hasMore || hasEditor)) ||
                 (hasEditor && hasMore && lines.none { it == "添加备注" || it == "付款金额" })
-            if (isChat && !RedPacketPage.isComposer(lines) && !lines.contains("支付服务")) {
+            if (isChat && !RedPacketPage.isComposer(lines) && !lines.contains("支付服务") &&
+                !IncomingPacket.isPrompt(lines) && !lines.any { it == "账单详情" || it == "交易详情" }) {
                 val last = bubbles.maxByOrNull { it.first }
                 return WeChatWindow(emptyList(), PacketBubbleState(
                     outgoing = bubbles.count { it.second },
                     lastIsOutgoing = last != null && last.second && last.first > window.top + height / 3,
                     chatId = titleHash, incoming = bubbles.count { !it.second }
-                ), null)
+                ), null, lines.any { it.startsWith("你领取了") && it.endsWith("的红包") })
             }
             // Read only a single amount field that follows a money label in a packet form.
             val amount = if (RedPacketPage.isComposer(lines)) {

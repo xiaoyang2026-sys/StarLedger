@@ -80,7 +80,7 @@ internal fun SettingsTab(
             Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("我的", fontSize = 25.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Caption("微记账 3.2")
+                Caption("微记账 3.2.1")
             }
         }
         item {
@@ -236,15 +236,19 @@ private fun AutomationPage(vm: LedgerViewModel, files: (LedgerFile) -> Unit) {
         }
         if (wechat in vm.sources) item {
             Panel {
-                TitleRow("微信没有发通知时")
+                TitleRow("收发微信红包")
+                ToggleLine("收红包提醒", "收到红包时发静默提醒。需允许记账提醒，未拆开不计收入。", vm.packetReminder, vm::setIncomingReminder)
+                Caption("收红包后请在显示本人到账金额的页面停留片刻。只记自己领到的金额，旧详情或信息不全时请查看待确认。")
+                Spacer(Modifier.height(8.dp))
                 Caption("发红包后直接回聊天页，应用会核对总额和自己新发的红包卡片。无法确认时先放入待确认，不计入支出。")
                 Spacer(Modifier.height(8.dp))
                 Caption("只有“微信支付”的账单，可打开微信支付消息，停在显示时间、商户和金额的卡片上。也可以选一张截图，先预览再补全。")
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(vm::addPacket, Modifier.weight(1f)) { Text("补记红包") }
-                    OutlinedButton({ files(LedgerFile.PHOTO) }, Modifier.weight(1f), enabled = !vm.fileBusy) { Text("识别截图") }
+                    OutlinedButton(vm::addReceivedPacket, Modifier.weight(1f)) { Text("补记收红包") }
+                    OutlinedButton(vm::addPacket, Modifier.weight(1f)) { Text("补记发红包") }
                 }
+                TextButton({ files(LedgerFile.PHOTO) }, Modifier.fillMaxWidth(), enabled = !vm.fileBusy) { Text("识别微信支付或红包截图") }
             }
         }
         item {

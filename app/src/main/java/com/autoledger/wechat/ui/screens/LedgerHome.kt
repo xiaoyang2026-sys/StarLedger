@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.autoledger.wechat.R
 import com.autoledger.wechat.service.WeChatPayAccessibilityService
+import com.autoledger.wechat.service.IncomingPacketHints
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -57,6 +58,7 @@ internal fun LedgerHome(
     bills: List<UpcomingBill>, access: Boolean, connected: Boolean, page: (Page) -> Unit,
     calendar: () -> Unit, files: (LedgerFile) -> Unit
 ) {
+    val receivedPacket by IncomingPacketHints.current.collectAsStateWithLifecycle()
     val packetHint by WeChatPayAccessibilityService.packetHint.collectAsStateWithLifecycle()
     val screenService by WeChatPayAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val upcoming = bills.firstOrNull { it.subscription.enabled && !it.recordedThisMonth && it.daysAway <= 2L }
@@ -89,6 +91,25 @@ internal fun LedgerHome(
                 HomeShortcut(Icons.Rounded.DocumentScanner, "识别截图", colors.tertiary) { if (!vm.fileBusy) files(LedgerFile.PHOTO) }
                 ShortcutDivider()
                 HomeShortcut(Icons.Rounded.FileDownload, "导入账单", colors.primary) { files(LedgerFile.STATEMENT) }
+            }
+        }
+        val invitation = receivedPacket
+        if (invitation != null && invitation.ledger == report.book.id &&
+            android.os.SystemClock.elapsedRealtime() - invitation.time in 0..1_800_000L) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp))
+                    .background(colors.primaryContainer).padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.CardGiftcard, null, Modifier.size(20.dp), tint = colors.primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 10.dp)) {
+                        Text(if (invitation.opened) "待核对红包金额" else "收到微信红包",
+                            color = colors.onPrimaryContainer, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(if (invitation.opened) "可打开微信红包详情补全" else "领取后再确认收入",
+                            fontSize = 12.sp, color = colors.onPrimaryContainer)
+                    }
+                    TextButton(vm::addReceivedPacket) { Text("补记收入") }
+                    ActionIcon(Icons.Rounded.Close, "关闭收红包提醒", action = vm::dismissIncoming)
+                }
             }
         }
         val hint = packetHint

@@ -40,6 +40,12 @@ object AppPrefs {
 
     fun isPrivate(context: Context) = isBiometricLockEnabled(context) || hideAmounts(context)
 
+    fun packetReminder(context: Context) = prefs(context).getBoolean("incoming_packet_reminders", true)
+
+    fun setPacketReminder(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("incoming_packet_reminders", enabled).apply()
+    }
+
     fun automationEnabled(context: Context) = prefs(context).getBoolean("automation_enabled", true)
 
     fun setAutomationEnabled(context: Context, enabled: Boolean) {

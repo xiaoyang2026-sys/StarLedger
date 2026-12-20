@@ -12,6 +12,8 @@ import androidx.room.withTransaction
 import com.autoledger.wechat.data.*
 import com.autoledger.wechat.parser.WeChatNotificationParser
 import com.autoledger.wechat.service.WeChatPayAccessibilityService
+import com.autoledger.wechat.service.IncomingPacketHints
+import com.autoledger.wechat.service.LedgerNotificationHelper
 import com.autoledger.wechat.widget.LedgerWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +62,8 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
     var hidden by mutableStateOf(AppPrefs.hideAmounts(app))
         private set
     var automation by mutableStateOf(AppPrefs.automationEnabled(app))
+        private set
+    var packetReminder by mutableStateOf(AppPrefs.packetReminder(app))
         private set
     var sources by mutableStateOf(AppPrefs.sources(app))
         private set
@@ -267,6 +271,21 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         editor = EditorSession(null, seed)
     }
 
+    fun setIncomingReminder(enabled: Boolean) {
+        packetReminder = enabled
+        AppPrefs.setPacketReminder(app, enabled)
+        if (!enabled) LedgerNotificationHelper.dismissPacketHint(app)
+    }
+
+    fun dismissIncoming() = IncomingPacketHints.clear(app)
+
+    fun addReceivedPacket() {
+        dismissIncoming()
+        create(LocalDate.now(), TransactionEntity(
+            type = TransactionType.INCOME, amountFen = 0, merchant = "微信红包", category = "转账红包", accountId = Accounts.WECHAT
+        ))
+    }
+
     fun addPacket() {
         WeChatPayAccessibilityService.dismissHint()
         create(LocalDate.now(), TransactionEntity(
@@ -344,12 +363,16 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
     fun toggleAutomation(enabled: Boolean) {
         automation = enabled
         AppPrefs.setAutomationEnabled(app, enabled)
-        if (!enabled) WeChatPayAccessibilityService.clearPending()
+        if (!enabled) {
+            WeChatPayAccessibilityService.clearPending()
+            dismissIncoming()
+        }
     }
 
     fun source(pkg: String, enabled: Boolean) {
         sources = if (enabled) sources + pkg else sources - pkg
         AppPrefs.setSources(app, sources)
+        if (!enabled && pkg == "com.tencent.mm") dismissIncoming()
         if (!enabled) WeChatPayAccessibilityService.clearPending()
     }
 
@@ -412,10 +435,11 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         else preview = result
     }
 
-    fun photoDay(date: LocalDate) {
+    fun photoDay(date: LocalDate, time: LocalTime? = null) {
         val previous = preview as? Preview.Bills ?: return
         val file = previous.preview.file
-        val photo = file.photo?.copy(day = date) ?: return
+        val current = file.photo ?: return
+        val photo = current.copy(day = date, fallbackTime = time ?: current.fallbackTime)
         fileAction {
             val result = withContext(Dispatchers.IO) { StatementImport.preview(db, photo.statement(file.ledgerId)) }
             preview = Preview.Bills(result, previous.bookName)
@@ -432,6 +456,9 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
                     is Preview.Restore -> ImportCounts(BackupManager.restore(db, data.plan.archive).newRows.size, 0)
                     is Preview.Bills -> StatementImport.applySelection(db, data.preview, excluded, approved)
                 }
+            }
+            if (data is Preview.Bills && data.preview.file.photo?.slips?.any { it.incoming } == true && count.added > 0) {
+                dismissIncoming()
             }
             preview = null
             widget()

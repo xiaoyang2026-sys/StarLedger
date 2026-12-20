@@ -61,13 +61,16 @@ object WeChatNotificationParser {
         val packet = account == "微信红包" || ("红包" in text &&
             !Regex("""红包抵扣|优惠红包|红包优惠|红包立减|红包抵现|红包封面|领红包|红包雨""").containsMatchIn(text))
         val packetSent = packet && Regex("""(?:红包(?:发送成功|已发出|已发送|发出成功|发放成功|支付成功)|(?:已发送|已发出|成功发送|成功发出)(?:一[个笔])?(?:微信)?红包|发红包成功|已扣费.{0,45}微信红包|微信红包.{0,15}已扣费)""").containsMatchIn(text)
+        if (packet && IncomingPacket.isInvitation(text)) return null
+        if (packet && !packetSent && IncomingPacket.isOutgoing(text) && !refund.containsMatchIn(text)) return null
         if (packet && Regex("""领取了你的红包|领取了你发|你发出的红包|已被领完|已被领取|已领取你的红包|红包已领完""").containsMatchIn(text) &&
             !refund.containsMatchIn(text)) return null
         val type = when {
             refund.containsMatchIn(text) -> TransactionType.REFUND
             packetSent -> TransactionType.EXPENSE
+            packet && IncomingPacket.isDeposit(text) -> TransactionType.INCOME
             settledMovement.containsMatchIn(text) -> TransactionType.TRANSFER
-            account == "微信红包" && ("已领取" in text || "已存入零钱" in text) -> TransactionType.INCOME
+            account == "微信红包" && "已领取" in text && !Regex("""已领取\s*\d+\s*[/个]""").containsMatchIn(text) -> TransactionType.INCOME
             account == "微信红包" && ("发出成功" in text || "已发出" in text) -> TransactionType.EXPENSE
             account == "零钱通" && ("收益到账" in text || "昨日收益" in text) -> TransactionType.INCOME
             income.containsMatchIn(text) && !text.contains("已支付") && !text.contains("付款成功") -> TransactionType.INCOME
@@ -75,7 +78,9 @@ object WeChatNotificationParser {
             expense.containsMatchIn(text) || account == "微信支付凭证" -> TransactionType.EXPENSE
             else -> return null
         }
-        val fen = selectAmount(text, type) ?: return null
+        val claimed = if (packet && type == TransactionType.INCOME)
+            IncomingPacket.receipt(listOf("微信红包", text), packetWindow = true)?.amountFen else null
+        val fen = claimed ?: selectAmount(text, type) ?: return null
         if (type == TransactionType.TRANSFER) {
             val category = PaymentParser.movement(text)
             return ParsedWeChatTransaction(fen, type, category, category)

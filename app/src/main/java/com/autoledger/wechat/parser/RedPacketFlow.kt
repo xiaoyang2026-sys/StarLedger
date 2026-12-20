@@ -31,6 +31,7 @@ object RedPacketPage {
         (texts.any(compose::matches) && texts.any { it.startsWith("总金额") || it == "红包个数" || it == "单个金额" })
 
     fun isPayment(texts: List<String>, active: Boolean): Boolean {
+        if (texts.any { it == "交易详情" || it == "账单详情" || it == "当前状态" || it.startsWith("交易单号") }) return false
         val payment = texts.any { it in setOf("支付方式", "付款方式", "确认支付", "立即支付", "请输入支付密码", "验证指纹", "使用密码") }
         return payment && (texts.any { it == "微信红包" || it == "发红包" || it == "群红包" } ||
             active && texts.any { it == "微信支付" || it == "请输入支付密码" || it == "确认支付" })

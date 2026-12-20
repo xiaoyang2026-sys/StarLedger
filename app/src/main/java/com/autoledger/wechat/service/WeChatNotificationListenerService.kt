@@ -12,6 +12,7 @@ import com.autoledger.wechat.data.Accounts
 import com.autoledger.wechat.data.AppPrefs
 import com.autoledger.wechat.data.TransactionSource
 import com.autoledger.wechat.parser.PaymentParser
+import com.autoledger.wechat.parser.IncomingPacket
 import com.autoledger.wechat.data.TransactionType
 import com.autoledger.wechat.parser.WeChatNotificationParser
 import kotlinx.coroutines.CancellationException
@@ -48,7 +49,8 @@ class WeChatNotificationListenerService : NotificationListenerService() {
         val pkg = sbn?.packageName ?: return
         if (!AppPrefs.automationEnabled(this) || pkg !in AppPrefs.sources(this)) return
         val notification = sbn.notification ?: return
-        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val summary = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+        if (summary && pkg != WECHAT_PACKAGE) return
         val extras = notification.extras ?: return
         // MessagingStyle includes older messages. Treat only the newest sender and body as one unit.
         val message = extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull() as? Bundle
@@ -72,6 +74,12 @@ class WeChatNotificationListenerService : NotificationListenerService() {
             }
             return
         }
+        if (pkg == WECHAT_PACKAGE && IncomingPacket.isInvitation(text)) {
+            IncomingPacketHints.show(applicationContext, ledgerId, notice = noticeId)
+            return
+        }
+        // A group summary can signal an invitation. Never book the money shown in a summary.
+        if (summary) return
         serviceScope.launch {
             val source = when (pkg) {
                 WECHAT_PACKAGE -> TransactionSource.WECHAT_AUTO
@@ -137,9 +145,13 @@ class WeChatNotificationListenerService : NotificationListenerService() {
         suspend fun process(context: Context, capture: Capture, ledgerId: Long) {
             try {
                 val saved = AutoRecorder.record(context, capture, ledgerId)
+                if (saved != null && saved.type == TransactionType.INCOME && saved.merchant == "微信红包") {
+                    IncomingPacketHints.clear(context, ledgerId, recorded = true)
+                }
                 when {
                     saved == null -> log("已忽略重复或无法配对的记录")
                     saved.pending -> log("发现资金变动，等待确认")
+                    saved.merchant == "微信红包" && saved.type == TransactionType.INCOME -> log("已记录领取的微信红包")
                     saved.needsReview -> log("已记账，待核对商户或分类")
                     saved.screenMatched && saved.noticeId != null -> log("已合并微信通知和支付页面")
                     else -> log("支付通知已记账")

@@ -149,6 +149,7 @@ object StatementImport {
                 }
             }
             val category = when {
+                type in setOf(TransactionType.INCOME, TransactionType.EXPENSE) && "红包" in kind && "抵扣" !in kind -> "转账红包"
                 type == TransactionType.TRANSFER -> PaymentParser.movement(kind)
                 type == TransactionType.INCOME && kind in WeChatNotificationParser.INCOME_CATEGORIES -> kind
                 type != TransactionType.INCOME && kind in WeChatNotificationParser.EXPENSE_CATEGORIES -> kind

@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.autoledger.wechat.ui.components.*
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import androidx.compose.ui.platform.LocalContext
 import java.time.Instant
 import java.time.ZoneId
@@ -124,6 +125,15 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                                     }, enabled = !vm.fileBusy) { Text("交易日期  ${photo.day}  ·  修改", fontSize = 13.sp) }
                                     Caption("缺少日期的卡片按上方日期匹配。旧截图请先调整日期。")
                                 }
+                                if (photo.missingTime) {
+                                    val time = photo.fallbackTime
+                                    OutlinedButton({
+                                        TimePickerDialog(context, { _, hour, minute ->
+                                            vm.photoDay(photo.day, java.time.LocalTime.of(hour, minute))
+                                        }, time.hour, time.minute, true).show()
+                                    }, enabled = !vm.fileBusy) { Text("领取时间  $time  ·  修改", fontSize = 13.sp) }
+                                    Caption("图片中没有领取时间，请按实际时间修改，避免重复记账。")
+                                }
                             }
                             Spacer(Modifier.height(9.dp))
                             if (preview.repairs.isNotEmpty()) {
@@ -171,7 +181,7 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                                 Checkbox(selected, null, Modifier.padding(end = 8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(row.merchant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                                    if (photo != null) Caption("${photoTime(row.timestamp)} · ${Accounts.names[row.accountId] ?: "未指定"}")
+                                    if (photo != null) Caption("${TransactionType.labels[row.type]} · ${photoTime(row.timestamp)} · ${Accounts.names[row.accountId] ?: "未指定"}")
                                     else Caption("${row.timestamp.localDate()} · ${TransactionType.labels[row.type]}")
                                     if (!LocalAmountsHidden.current && row.note.isNotBlank()) Text(row.note, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         fontSize = 12.sp, color = colors.onSurfaceVariant)

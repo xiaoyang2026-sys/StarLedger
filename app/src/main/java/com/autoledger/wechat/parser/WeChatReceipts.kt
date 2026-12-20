@@ -12,16 +12,17 @@ import java.time.ZoneId
 /** A visible voucher, independent of the time at which someone opened it. */
 data class WeChatSlip(
     val merchant: String, val amountFen: Long, val date: LocalDate?, val time: LocalTime?,
-    val account: String?, val packet: Boolean = false, val order: String? = null
+    val account: String?, val packet: Boolean = false, val order: String? = null, val incoming: Boolean = false
 ) {
     fun asRow(book: Long, fallback: LocalDate, zone: ZoneId, fallbackTime: LocalTime = LocalTime.NOON): TransactionEntity {
+        val type = if (incoming) TransactionType.INCOME else TransactionType.EXPENSE
         val category = if (packet) "转账红包"
             else WeChatNotificationParser.inferCategory(TransactionType.EXPENSE, merchant, merchant)
         return TransactionEntity(
-            ledgerId = book, amountFen = amountFen, merchant = merchant, category = category,
+            ledgerId = book, amountFen = amountFen, type = type, merchant = merchant, category = category,
             accountId = account ?: Accounts.WECHAT, source = TransactionSource.WECHAT_FILE,
             timestamp = (date ?: fallback).atTime(time ?: fallbackTime).atZone(zone).toInstant().toEpochMilli(),
-            externalId = order?.let { "WECHAT_FILE:EXPENSE:$it" }, needsReview = category == "其他"
+            externalId = order?.let { "WECHAT_FILE:$type:$it" }, needsReview = category == "其他"
         )
     }
 }
@@ -65,7 +66,9 @@ object WeChatReceipts {
         return null
     }
 
-    private fun readTime(line: String): LocalTime? {
+    internal fun orderNumber(lines: List<String>) = order.find(lines.joinToString("\n"))?.groupValues?.get(1)
+
+    internal fun readTime(line: String): LocalTime? {
         val match = clock.find(line) ?: return null
         var hour = match.groupValues[1].toInt()
         if (hour < 12 && (line.contains("下午") || line.contains("晚上") || line.contains("中午") && hour < 6)) hour += 12
@@ -73,7 +76,7 @@ object WeChatReceipts {
         return LocalTime.of(hour, match.groupValues[2].toInt(), match.groupValues[3].toIntOrNull() ?: 0)
     }
 
-    private fun readDate(line: String, today: LocalDate): LocalDate? {
+    internal fun readDate(line: String, today: LocalDate): LocalDate? {
         if ("昨天" in line) return today.minusDays(1)
         if ("前天" in line) return today.minusDays(2)
         if ("今天" in line) return today
@@ -92,6 +95,7 @@ object WeChatReceipts {
                 .replace(Regex("""(?<=\d)\s*:\s*(?=\d{2}(?:\D|$))"""), ":")
                 .split('\n', '\r', '\t')
         }.map { it.trim() }.filter { it.isNotBlank() }.take(500)
+        if (lines.any { "红包" in it }) IncomingPacket.receipt(lines, today)?.let { return listOf(it) }
         val matches = mutableListOf<WeChatSlip>()
         var start = 0
         for ((i, line) in lines.withIndex()) {

@@ -24,7 +24,8 @@ data class Capture(
     val source: String = TransactionSource.WECHAT_AUTO,
     val accountId: String = Accounts.WECHAT,
     val packageName: String = WeChatNotificationListenerService.WECHAT_PACKAGE,
-    val verifyFirst: Boolean = false
+    val verifyFirst: Boolean = false,
+    val externalId: String? = null
 )
 
 object AutoRecorder {
@@ -41,6 +42,7 @@ object AutoRecorder {
         val tx = capture.transaction
         val fromNotice = capture.kind == CaptureKind.NOTICE
         if (fromNotice && capture.noticeId != null && recent.any { it.noticeId == capture.noticeId }) return null
+        if (capture.externalId != null && recent.any { it.ledgerId == ledgerId && it.externalId == capture.externalId }) return null
         val generic = tx.merchant in WeChatNotificationParser.genericMerchants
         val candidates = recent.filter {
             it.ledgerId == ledgerId && it.source == capture.source &&
@@ -66,11 +68,15 @@ object AutoRecorder {
                     capture.accountId else pair.accountId,
                 pending = pair.pending && !(fromNotice && tx.merchant == "微信红包" && pair.merchant == tx.merchant),
                 noticeId = capture.noticeId ?: pair.noticeId,
+                externalId = pair.externalId ?: capture.externalId,
                 screenMatched = true,
                 needsReview = pair.needsReview && (category == "其他" || (generic && pair.merchant in WeChatNotificationParser.genericMerchants))
             )
         }
         if (capture.kind == CaptureKind.RECEIPT) return null
+        if (capture.kind == CaptureKind.PACKET && capture.verifyFirst && tx.type == TransactionType.INCOME &&
+            candidates.any { it.merchant == "微信红包" && (capture.externalId == null || it.externalId == null ||
+                capture.externalId == it.externalId) }) return null
         // Different notification identities can represent two genuine purchases, even at the same store.
         if (capture.kind != CaptureKind.PACKET && candidates.any { row ->
                 val recentEnough = abs(capture.timestamp - row.timestamp) < REPEAT_WINDOW
@@ -84,7 +90,7 @@ object AutoRecorder {
         return TransactionEntity(
             amountFen = tx.amountFen, type = tx.type, merchant = tx.merchant,
             category = tx.category, note = tx.note, source = capture.source,
-            timestamp = capture.timestamp, ledgerId = ledgerId,
+            timestamp = capture.timestamp, ledgerId = ledgerId, externalId = capture.externalId,
             noticeId = if (fromNotice) capture.noticeId ?: "notification" else null,
             screenMatched = !fromNotice, needsReview = generic || tx.category == "其他", pending = pending,
             accountId = movement?.first ?: capture.accountId, toAccountId = movement?.second
@@ -102,7 +108,18 @@ object AutoRecorder {
             if (capture.kind == CaptureKind.NOTICE && capture.noticeId != null && dao.hasNotice(capture.noticeId)) {
                 return@withTransaction null
             }
+            if (capture.externalId != null && dao.findExternal(ledgerId, capture.externalId) != null) {
+                return@withTransaction null
+            }
             val tx = capture.transaction
+            if (capture.kind == CaptureKind.PACKET && tx.type == TransactionType.INCOME && capture.verifyFirst) {
+                val lookback = if (capture.externalId == null) 86_400_000L else 120_000L
+                if (dao.within(ledgerId, capture.timestamp - lookback, capture.timestamp + 120_000L).any {
+                    it.type == tx.type && it.amountFen == tx.amountFen &&
+                        (it.merchant == "微信红包" || it.category == "转账红包") &&
+                        (it.externalId == null || capture.externalId == null || it.externalId == capture.externalId)
+                }) return@withTransaction null
+            }
             val recent = dao.nearbyAuto(
                 ledgerId, capture.source, tx.type, tx.amountFen, capture.timestamp - RECEIPT_WINDOW, capture.timestamp + RECEIPT_WINDOW
             )
