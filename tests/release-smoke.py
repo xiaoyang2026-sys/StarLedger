@@ -78,7 +78,17 @@ def verify_apk(package, version, suffix):
     apk = Path(os.environ["RUNNER_TEMP"]) / "ledger-apks" / f"WeChatAutoLedger-{version}{suffix}.apk"
     fingerprint = "29cc08b49de511b14657f4f42d4ae22cf30ee358ef324dfa59b0fc21b7c6b1dd"
     signature = run("apksigner", "verify", "--print-certs", str(apk))
-    assert f"Signer #1 certificate SHA-256 digest: {fingerprint}" in signature
+    # CLI headings can differ across Android SDK versions. Compare the certificate
+    # fingerprint only and reject unexpected additional or missing signers.
+    certificates = set()
+    for line in signature.splitlines():
+        if not re.search(r"certificate.*?sha[- ]?256", line, re.I):
+            continue
+        digest = re.search(r"(?:[a-fA-F0-9]{2}:?){32}(?![a-fA-F0-9])", line)
+        if digest:
+            certificates.add(digest.group().replace(":", "").lower())
+    if certificates != {fingerprint}:
+        raise RuntimeError(f"{apk.name} signing certificate mismatch. Expected {fingerprint}, found {certificates or 'no SHA-256 certificate entry'}")
     manifest = run("aapt", "dump", "badging", str(apk))
     assert f"package: name='{package}'" in manifest, manifest[:160]
     assert f"versionName='{version}{suffix}'" in manifest, manifest[:160]

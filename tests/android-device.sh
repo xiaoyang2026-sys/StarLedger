@@ -4,14 +4,15 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 : "${RUNNER_TEMP:?}" "${ANDROID_HOME:?}"
 export ANDROID_AVD_HOME="$RUNNER_TEMP/ledger-avd"
-build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)
+# Use the same tool version that verified the locally signed releases.
+build_tools="$ANDROID_HOME/build-tools/34.0.0"
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$build_tools:$PATH"
 mkdir -p "$ANDROID_AVD_HOME" device-results
 if [[ ! -w /dev/kvm ]]; then
   sudo chown "$(id -u)" /dev/kvm
 fi
 image='system-images;android-35;google_apis;x86_64'
-sdkmanager "$image" 'emulator' 'platform-tools' >device-results/sdk.log
+sdkmanager "$image" 'emulator' 'platform-tools' 'build-tools;34.0.0' >device-results/sdk.log
 echo no | avdmanager create avd -n ledger_ci -k "$image" -d pixel_5
 # Avoid allocating the phone profile's full data partition on small runners.
 sed -i '/^disk.dataPartition.size[[:space:]]*=/d' "$ANDROID_AVD_HOME/ledger_ci.avd/config.ini"
