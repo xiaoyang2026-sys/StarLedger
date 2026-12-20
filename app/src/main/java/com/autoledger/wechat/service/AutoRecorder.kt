@@ -14,7 +14,7 @@ import com.autoledger.wechat.parser.WeChatNotificationParser
 import com.autoledger.wechat.widget.LedgerWidgetProvider
 import kotlin.math.abs
 
-enum class CaptureKind { NOTICE, SUCCESS, RECEIPT }
+enum class CaptureKind { NOTICE, SUCCESS, RECEIPT, PACKET }
 
 data class Capture(
     val transaction: ParsedWeChatTransaction,
@@ -23,7 +23,8 @@ data class Capture(
     val noticeId: String? = null,
     val source: String = TransactionSource.WECHAT_AUTO,
     val accountId: String = Accounts.WECHAT,
-    val packageName: String = WeChatNotificationListenerService.WECHAT_PACKAGE
+    val packageName: String = WeChatNotificationListenerService.WECHAT_PACKAGE,
+    val verifyFirst: Boolean = false
 )
 
 object AutoRecorder {
@@ -61,6 +62,9 @@ object AutoRecorder {
             return pair.copy(
                 merchant = if (fill) tx.merchant else pair.merchant,
                 category = category,
+                accountId = if (pair.accountId == Accounts.WECHAT && capture.accountId != Accounts.OTHER)
+                    capture.accountId else pair.accountId,
+                pending = pair.pending && !(fromNotice && tx.merchant == "微信红包" && pair.merchant == tx.merchant),
                 noticeId = capture.noticeId ?: pair.noticeId,
                 screenMatched = true,
                 needsReview = pair.needsReview && (category == "其他" || (generic && pair.merchant in WeChatNotificationParser.genericMerchants))
@@ -68,7 +72,7 @@ object AutoRecorder {
         }
         if (capture.kind == CaptureKind.RECEIPT) return null
         // Different notification identities can represent two genuine purchases, even at the same store.
-        if (candidates.any { row ->
+        if (capture.kind != CaptureKind.PACKET && candidates.any { row ->
                 val recentEnough = abs(capture.timestamp - row.timestamp) < REPEAT_WINDOW
                 val sameChannel = if (fromNotice) capture.noticeId == null && row.noticeId != null else row.screenMatched
                 recentEnough && sameChannel && row.merchant == tx.merchant
@@ -76,7 +80,7 @@ object AutoRecorder {
         val movement = if (tx.type == TransactionType.TRANSFER) {
             PaymentParser.endpoints(tx.category, if (capture.source == TransactionSource.ALIPAY_AUTO) Accounts.ALIPAY else Accounts.WECHAT)
         } else null
-        val pending = capture.source == TransactionSource.BANK_AUTO || movement != null || possible.size > 1
+        val pending = capture.verifyFirst || capture.source == TransactionSource.BANK_AUTO || movement != null || possible.size > 1
         return TransactionEntity(
             amountFen = tx.amountFen, type = tx.type, merchant = tx.merchant,
             category = tx.category, note = tx.note, source = capture.source,

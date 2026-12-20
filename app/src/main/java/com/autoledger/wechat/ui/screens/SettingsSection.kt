@@ -80,7 +80,7 @@ internal fun SettingsTab(
             Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("我的", fontSize = 25.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Caption("微记账 3.1")
+                Caption("微记账 3.2")
             }
         }
         item {
@@ -137,7 +137,7 @@ internal fun DetailPage(
     BackHeader(page.title, onBack)
     when (page) {
         Page.ANNUAL -> AnnualPage(vm, report, onBack)
-        Page.AUTOMATION -> AutomationPage(vm)
+        Page.AUTOMATION -> AutomationPage(vm, files)
         Page.BOOKS -> BooksPage(vm, report, books)
         Page.CATEGORIES -> CategoriesPage(vm, custom)
         Page.RULES -> RulesPage(vm, report)
@@ -164,7 +164,7 @@ internal fun DetailPage(
 }
 
 @Composable
-private fun AutomationPage(vm: LedgerViewModel) {
+private fun AutomationPage(vm: LedgerViewModel, files: (LedgerFile) -> Unit) {
     val context = LocalContext.current
     val connected by WeChatNotificationListenerService.isConnected.collectAsStateWithLifecycle()
     val screen by WeChatPayAccessibilityService.isConnected.collectAsStateWithLifecycle()
@@ -225,13 +225,26 @@ private fun AutomationPage(vm: LedgerViewModel) {
                 MenuLine("银行及其他支付应用", Icons.Rounded.AccountBalance,
                     "识别后先放入待确认，避免重复记账", "已选 ${extra.size}") { showSources = true }
                 if (wechat in vm.sources) {
-                    MenuLine("辅助识别微信商户", Icons.Rounded.Visibility, "可选。读取微信支付页面来补全收款方",
+                    MenuLine("微信红包与商户识别", Icons.Rounded.Visibility, "在无障碍设置中开启。没有支付通知时也能辅助记账",
                         if (screen) "已连接" else "去设置", colors.secondary) {
                         settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
                 Caption("付款应用需要显示通知详情。被系统隐藏或缺少交易金额的通知可能无法识别，可从账单文件补录。")
+            }
+        }
+        if (wechat in vm.sources) item {
+            Panel {
+                TitleRow("微信没有发通知时")
+                Caption("发红包后直接回聊天页，应用会核对总额和自己新发的红包卡片。无法确认时先放入待确认，不计入支出。")
+                Spacer(Modifier.height(8.dp))
+                Caption("只有“微信支付”的账单，可打开微信支付消息，停在显示时间、商户和金额的卡片上。也可以选一张截图，先预览再补全。")
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(vm::addPacket, Modifier.weight(1f)) { Text("补记红包") }
+                    OutlinedButton({ files(LedgerFile.PHOTO) }, Modifier.weight(1f), enabled = !vm.fileBusy) { Text("识别截图") }
+                }
             }
         }
         item {

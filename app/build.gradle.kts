@@ -13,8 +13,8 @@ android {
         applicationId = "com.autoledger.wechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "3.1.0"
+        versionCode = 12
+        versionName = "3.2.0"
         manifestPlaceholders["ledgerLabel"] = "@string/app_name"
         if (providers.gradleProperty("parallelInstall").orNull == "true") {
             applicationIdSuffix = ".next"
@@ -51,6 +51,8 @@ android {
 }
 
 dependencies {
+    // Ship the Chinese recognition model so the chosen receipt can be read offline.
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")

@@ -1,8 +1,8 @@
 <resources>
     <string name="app_name">微记账</string>
     <string name="notification_listener_label">微记账 · 支付通知记账服务</string>
-    <string name="accessibility_service_label">微记账 · 微信收款商户识别</string>
-    <string name="accessibility_service_desc">在微信窗口中识别扫码、转账和支付结果页面，读取商户和金额，用于补全账单。信息在本机处理，可随时关闭。</string>
+    <string name="accessibility_service_label">微记账 · 微信红包与商户识别</string>
+    <string name="accessibility_service_desc">仅在微信识别付款、红包金额和支付凭证。发红包后核对是否新出现自己发出的红包卡片。信息仅在本机处理，不保存聊天内容，不代操作，可随时关闭。</string>
     <string name="widget_title">微记账</string>
     <string name="widget_primary">本月净支出</string>
     <string name="widget_placeholder">••••••</string>

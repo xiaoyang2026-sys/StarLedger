@@ -28,7 +28,7 @@ import java.util.UUID
 
 data class EditorSession(val original: TransactionEntity?, val seed: TransactionEntity, val key: String = UUID.randomUUID().toString())
 data class Feedback(val text: String, val undo: TransactionEntity? = null)
-enum class LedgerFile { BACKUP, CSV, RESTORE, STATEMENT }
+enum class LedgerFile { BACKUP, CSV, RESTORE, STATEMENT, PHOTO }
 sealed interface Preview {
     data class Restore(val plan: RestorePlan) : Preview
     data class Bills(val preview: ImportPreview, val bookName: String) : Preview
@@ -267,6 +267,13 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         editor = EditorSession(null, seed)
     }
 
+    fun addPacket() {
+        WeChatPayAccessibilityService.dismissHint()
+        create(LocalDate.now(), TransactionEntity(
+            amountFen = 0, merchant = "微信红包", category = "转账红包", accountId = Accounts.WECHAT
+        ))
+    }
+
     fun edit(row: TransactionEntity) { editor = EditorSession(row, row) }
 
     fun openEditById(id: Long) = runAction {
@@ -389,6 +396,11 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
                     val archive = BackupCodec.decode(bytes.toString(Charsets.UTF_8))
                     Preview.Restore(BackupManager.preview(db, archive))
                 }
+                LedgerFile.PHOTO -> {
+                    val bytes = requireNotNull(resolver.openInputStream(uri)).use { it.readLedgerFile() }
+                    val photo = ReceiptPhoto.read(bytes)
+                    Preview.Bills(StatementImport.preview(db, photo.statement(target.id)), target.name)
+                }
                 LedgerFile.STATEMENT -> {
                     val bytes = requireNotNull(resolver.openInputStream(uri)).use { it.readLedgerFile() }
                     val file = StatementImport.parse(StatementFile.read(bytes), target.id)
@@ -400,6 +412,16 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         else preview = result
     }
 
+    fun photoDay(date: LocalDate) {
+        val previous = preview as? Preview.Bills ?: return
+        val file = previous.preview.file
+        val photo = file.photo?.copy(day = date) ?: return
+        fileAction {
+            val result = withContext(Dispatchers.IO) { StatementImport.preview(db, photo.statement(file.ledgerId)) }
+            preview = Preview.Bills(result, previous.bookName)
+        }
+    }
+
     fun cancelPreview() { if (!fileBusy) preview = null }
 
     fun confirmImport(excluded: Set<String>, approved: Set<String>) {
@@ -407,13 +429,14 @@ class LedgerViewModel(private val app: Application) : AndroidViewModel(app) {
         fileAction {
             val count = withContext(Dispatchers.IO) {
                 when (data) {
-                    is Preview.Restore -> BackupManager.restore(db, data.plan.archive).newRows.size
-                    is Preview.Bills -> StatementImport.save(db, data.preview, excluded, approved)
+                    is Preview.Restore -> ImportCounts(BackupManager.restore(db, data.plan.archive).newRows.size, 0)
+                    is Preview.Bills -> StatementImport.applySelection(db, data.preview, excluded, approved)
                 }
             }
             preview = null
             widget()
-            show("导入完成，新增 $count 笔")
+            show(if (count.repaired == 0) "导入完成，新增 ${count.added} 笔"
+                else "已补全 ${count.repaired} 笔商户，新增 ${count.added} 笔")
         }
     }
 }

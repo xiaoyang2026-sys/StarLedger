@@ -18,15 +18,19 @@ data class Statement(
     val rows: List<TransactionEntity>,
     val ignored: Int,
     val otherCurrency: Int = 0,
-    val unclearDirection: Int = 0
+    val unclearDirection: Int = 0,
+    val photo: ReceiptPhoto? = null
 )
 
 data class ImportPreview(
     val file: Statement,
     val ready: List<TransactionEntity>,
     val possible: List<TransactionEntity>,
-    val duplicates: Int
+    val duplicates: Int,
+    val repairs: List<MerchantRepair> = emptyList()
 )
+
+data class ImportCounts(val added: Int, val repaired: Int)
 
 class StatementFormatException(message: String) : IllegalArgumentException(message)
 
@@ -180,11 +184,15 @@ object StatementImport {
 
     fun match(file: Statement, existing: List<TransactionEntity>, existingIds: Set<String>): ImportPreview {
         val ids = existingIds.toMutableSet()
-        val byAmountAndMinute = existing.filter { !it.pending && it.ledgerId == file.ledgerId }
+        val byAmountAndMinute = existing.filter { (!it.pending || it.source == TransactionSource.WECHAT_AUTO) && it.ledgerId == file.ledgerId }
             .groupBy { Triple(it.type, it.amountFen, it.timestamp / 60_000) }
         val consumed = mutableSetOf<String>()
         val ready = mutableListOf<TransactionEntity>()
         val possible = mutableListOf<TransactionEntity>()
+        val repairs = mutableListOf<MerchantRepair>()
+        val incoming = if (file.source == TransactionSource.WECHAT_FILE)
+            file.rows.distinctBy { it.externalId ?: it.uid }.groupBy { Triple(it.type, it.amountFen, it.timestamp / 60_000) }
+            else emptyMap()
         var duplicates = 0
         for (row in file.rows) {
             if (row.externalId != null && !ids.add(row.externalId)) {
@@ -192,22 +200,32 @@ object StatementImport {
                 continue
             }
             val minute = row.timestamp / 60_000
-            val match = (minute - 2..minute + 2).asSequence().flatMap {
+            val candidates = (minute - 2..minute + 2).asSequence().flatMap {
                 byAmountAndMinute[Triple(row.type, row.amountFen, it)].orEmpty().asSequence()
             }.filter {
-                it.uid !in consumed && abs(it.timestamp - row.timestamp) <= 120000L &&
+                abs(it.timestamp - row.timestamp) <= 120000L &&
                     (it.merchant == row.merchant || it.merchant in WeChatNotificationParser.genericMerchants ||
                         it.source == TransactionSource.WECHAT_AUTO || it.source == TransactionSource.ALIPAY_AUTO) &&
                     !(it.source == row.source && it.externalId != null && row.externalId != null)
-            }.minByOrNull { abs(it.timestamp - row.timestamp) }
-            if (match == null) ready.add(row) else {
+            }.toList()
+            val match = candidates.filter { it.uid !in consumed }.minByOrNull { abs(it.timestamp - row.timestamp) }
+            if (match == null && candidates.isNotEmpty() && (file.photo != null || row.externalId == null)) possible.add(row)
+            else if (match == null) ready.add(row) else {
                 consumed.add(match.uid)
-                if (match.source == row.source && match.timestamp == row.timestamp && match.merchant == row.merchant &&
+                val repair = if (candidates.size == 1 && !match.pending) WeChatReconciliation.repair(match, row) else null
+                val at = match.timestamp / 60_000
+                if (repair != null && (at - 2..at + 2).asSequence().flatMap {
+                        incoming[Triple(match.type, match.amountFen, it)].orEmpty()
+                    }.filter { abs(it.timestamp - match.timestamp) <= 120000L }.take(2).count() == 1) {
+                    repairs += repair
+                } else if (file.photo != null && match.source == TransactionSource.WECHAT_AUTO &&
+                    match.merchant == row.merchant && !match.pending) duplicates++
+                else if (match.source == row.source && match.timestamp == row.timestamp && match.merchant == row.merchant &&
                     match.note == row.note && row.externalId == null) duplicates++
                 else possible.add(row)
             }
         }
-        return ImportPreview(file, ready, possible, duplicates)
+        return ImportPreview(file, ready, possible, duplicates, repairs)
     }
 
     suspend fun preview(db: LedgerDatabase, file: Statement): ImportPreview {
@@ -224,7 +242,14 @@ object StatementImport {
         original: ImportPreview,
         excluded: Set<String> = emptySet(),
         approved: Set<String> = emptySet()
-    ): Int = db.withTransaction {
+    ): Int = applySelection(db, original, excluded, approved).added
+
+    suspend fun applySelection(
+        db: LedgerDatabase,
+        original: ImportPreview,
+        excluded: Set<String> = emptySet(),
+        approved: Set<String> = emptySet()
+    ): ImportCounts = db.withTransaction {
         val file = original.file
         requireNotNull(db.ledgerBookDao().getById(file.ledgerId))
         val selected = original.ready.mapTo(hashSetOf()) { it.uid }.apply { removeAll(excluded) }
@@ -232,6 +257,17 @@ object StatementImport {
         val rows = current.ready.filter { it.uid in selected || it.uid in approved } +
             current.possible.filter { it.uid in approved }
         rows.chunked(500).forEach { db.transactionDao().insertAll(it) }
-        rows.size
+        val requested = original.repairs.filter { it.from.uid !in excluded }.associateBy { it.from.uid }
+        var filled = 0
+        for (update in current.repairs) {
+            if (requested[update.from.uid] != update) continue
+            val updated = update.changed
+            val rule = if (update.old.category == "其他")
+                db.merchantRuleDao().category(file.ledgerId, updated.type, updated.merchant) else null
+            val row = if (rule != null) updated.copy(category = rule, needsReview = false) else updated
+            check(db.transactionDao().update(row) == 1)
+            filled++
+        }
+        ImportCounts(rows.size, filled)
     }
 }

@@ -3,7 +3,14 @@ package com.autoledger.wechat.service
 import android.accessibilityservice.AccessibilityService
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.os.Handler
+import android.os.Looper
+import com.autoledger.wechat.data.Accounts
+import com.autoledger.wechat.data.WeChatReconciliation
+import com.autoledger.wechat.parser.PacketResult
+import com.autoledger.wechat.parser.RedPacketFlow
+import com.autoledger.wechat.parser.RedPacketPage
+import com.autoledger.wechat.parser.WeChatReceipts
 import com.autoledger.wechat.data.AppPrefs
 import com.autoledger.wechat.data.Money
 import com.autoledger.wechat.data.TransactionType
@@ -24,68 +31,177 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         connected.value = true
-        WeChatNotificationListenerService.log("微信商户识别已连接")
+        WeChatNotificationListenerService.log("微信红包与商户识别已连接")
     }
 
+    private val packets = RedPacketFlow()
+    private val handler = Handler(Looper.getMainLooper())
+    private var recheck: Runnable? = null
+    private var lastCards = 0
+    private var lastCardsAt = 0L
+    private var lastEnvelopeAt = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.packageName?.toString() != WeChatNotificationListenerService.WECHAT_PACKAGE) return
-        if (!AppPrefs.automationEnabled(this) || WeChatNotificationListenerService.WECHAT_PACKAGE !in AppPrefs.sources(this)) return
-        val ledgerId = AppPrefs.getActiveLedgerId(this)
-        // Do not splice amounts and names from different windows.
-        val roots = runCatching { windows.mapNotNull { it.root } }.getOrDefault(emptyList())
-            .ifEmpty { listOfNotNull(rootInActiveWindow) }
-        for (root in roots) {
-            if (root.packageName?.toString() != WeChatNotificationListenerService.WECHAT_PACKAGE) continue
-            val texts = mutableListOf<String>()
-            runCatching { collectTexts(root, texts, 0, 320) }.getOrNull() ?: continue
-            if (texts.any { it in listOf("支付失败", "付款失败", "已取消", "交易关闭", "转账失败", "支付已取消") }) {
-                clearPending()
-                continue
-            }
-            val receipt = texts.any { it in listOf("微信支付凭证", "账单详情", "交易详情", "转账详情") }
-            val success = texts.any { it in successLabels }
-            if (!success && !receipt) {
-                val payee = parsePrePayeeTexts(texts) ?: continue
-                cachePayee(payee, ledgerId, paymentAmount(texts)?.second)
-                continue
-            }
-            val info = parsePaySuccessTexts(texts) ?: continue
-            if (info == lastScreen) return
-            lastScreen = info
-            clearPending()
-            val kind = if (success && !receipt && texts.any { it == "完成" || it == "查看交易详情" ||
-                    it.startsWith("使用") && it.endsWith("支付") }) CaptureKind.SUCCESS else CaptureKind.RECEIPT
-            val tx = ParsedWeChatTransaction(
-                info.amountFen, TransactionType.EXPENSE, info.merchant,
-                WeChatNotificationParser.inferCategory(TransactionType.EXPENSE, info.merchant, info.merchant)
-            )
-            val capture = Capture(tx, kind, System.currentTimeMillis())
-            serviceScope.launch { WeChatNotificationListenerService.process(applicationContext, capture, ledgerId) }
+        if (event?.packageName?.toString() != WECHAT) return
+        if (!enabled()) {
+            clearState()
             return
         }
+        val book = AppPrefs.getActiveLedgerId(this)
+        val now = SystemClock.elapsedRealtime()
+        val click = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        val submit = click && (event.text.any { RedPacketPage.isSendButton(it.toString()) } ||
+            RedPacketPage.isSendButton(event.contentDescription?.toString().orEmpty()) ||
+            event.source?.let { node -> !node.isPassword && !node.isEditable &&
+                (RedPacketPage.isSendButton(node.text?.toString().orEmpty()) ||
+                    RedPacketPage.isSendButton(node.contentDescription?.toString().orEmpty())) } == true)
+        if (submit && packets.active(book, now)) packets.compose(book, now, null, true)
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
+        if (root.packageName?.toString() != WECHAT) return
+        val snapshot = runCatching { WeChatWindow.read(root) }.getOrNull() ?: return
+        val texts = snapshot.lines
+        if (RedPacketPage.isComposer(texts)) {
+            stopCheck()
+            clearPending()
+            packets.compose(book, now, RedPacketPage.amount(texts) ?: snapshot.amountField, submit)
+            lastScreen = null
+            return
+        }
+        if (snapshot.chat != null) {
+            val wasActive = packets.active(book, now)
+            val result = packets.chat(book, now, snapshot.chat, settled = false)
+            if (result != null) {
+                stopCheck()
+                capturePacket(result, book)
+            } else if (wasActive && recheck == null) {
+                // WeChat may return to the chat before adding the outgoing bubble.
+                val initial = snapshot.chat
+                val check = Runnable {
+                    recheck = null
+                    if (!enabled() || AppPrefs.getActiveLedgerId(this) != book) {
+                        packets.clear()
+                        return@Runnable
+                    }
+                    val state = runCatching {
+                        rootInActiveWindow?.takeIf { it.packageName?.toString() == WECHAT }?.let { WeChatWindow.read(it).chat }
+                    }.getOrNull() ?: initial
+                    packets.chat(book, SystemClock.elapsedRealtime(), state, settled = true)?.let { capturePacket(it, book) }
+                }
+                recheck = check
+                handler.postDelayed(check, 1800)
+            }
+            lastScreen = null
+            return
+        }
+        if (RedPacketPage.failed(texts) || texts.any { it in setOf("已取消", "支付已取消", "转账失败", "取消成功") }) {
+            clearState()
+            return
+        }
+        val success = texts.any { it in successLabels }
+        val packetLive = packets.active(book, now)
+        if (RedPacketPage.sent(texts) || (success && (packetLive || texts.any { it == "微信红包" }) &&
+                texts.none { it == "账单详情" || it == "交易详情" })) {
+            stopCheck()
+            val result = packets.sent(book, now, RedPacketPage.amount(texts), paymentAccount(texts))
+            if (result != null && (packetLive || now - lastEnvelopeAt > 15_000)) capturePacket(result, book)
+            return
+        }
+        if (RedPacketPage.isPayment(texts, packetLive)) {
+            stopCheck()
+            clearPending()
+            packets.payment(book, now, RedPacketPage.amount(texts), paymentAccount(texts) ?: Accounts.WECHAT)
+            return
+        }
+        val receipt = texts.any { it == "微信支付凭证" || it.contains("账单详情") || it == "交易详情" ||
+            it == "转账详情" || it == "红包详情" || it == "交易单号" }
+        if (receipt) {
+            val slips = WeChatReceipts.parse(texts)
+            if (slips.isNotEmpty()) {
+                val signature = 31 * book.hashCode() + slips.hashCode()
+                if (signature != lastCards || now - lastCardsAt > 5_000L) {
+                    lastCards = signature
+                    lastCardsAt = now
+                    val seen = System.currentTimeMillis()
+                    serviceScope.launch {
+                        try {
+                            val result = WeChatReconciliation.visible(applicationContext, book, slips, seen)
+                            if (result.repaired > 0) WeChatNotificationListenerService.log("已补全 ${result.repaired} 笔微信商户")
+                            if (result.waiting > 0) WeChatNotificationListenerService.log("已找到遗漏的红包，请核对后入账")
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            WeChatNotificationListenerService.log("凭证匹配失败，请用截图核对")
+                        }
+                    }
+                }
+                return
+            }
+            if (texts.count { "账单详情" in it } > 1 || texts.any { it.contains("红包") || it.contains("退款") }) return
+        }
+        if (!success && !receipt) {
+            lastScreen = null
+            val name = parsePrePayeeTexts(texts) ?: return
+            cachePayee(name, book, paymentAmount(texts)?.second)
+            return
+        }
+        val info = parsePaySuccessTexts(texts) ?: return
+        if (info == lastScreen) return
+        lastScreen = info
+        clearPending()
+        val kind = if (success && !receipt && texts.any { it == "完成" || it == "查看交易详情" ||
+                it.startsWith("使用") && it.endsWith("支付") }) CaptureKind.SUCCESS else CaptureKind.RECEIPT
+        val tx = ParsedWeChatTransaction(info.amountFen, TransactionType.EXPENSE, info.merchant,
+            WeChatNotificationParser.inferCategory(TransactionType.EXPENSE, info.merchant, info.merchant))
+        val capture = Capture(tx, kind, System.currentTimeMillis(), accountId = paymentAccount(texts) ?: Accounts.WECHAT)
+        serviceScope.launch { WeChatNotificationListenerService.process(applicationContext, capture, book) }
+    }
+
+    private fun enabled() = AppPrefs.automationEnabled(this) && WECHAT in AppPrefs.sources(this)
+
+    private fun paymentAccount(lines: List<String>): String? {
+        val at = lines.indexOfFirst { it.startsWith("使用") && it.endsWith("支付") ||
+            it.startsWith("支付方式") || it.startsWith("付款方式") }
+        val method = if (at >= 0) lines.drop(at).take(2).joinToString(" ") else lines.firstOrNull {
+            it == "零钱通" || it == "零钱" || it.contains("信用卡") || it.contains("储蓄卡")
+        } ?: return null
+        return Accounts.fromText(method, Accounts.WECHAT)
+    }
+
+    private fun capturePacket(result: PacketResult, book: Long) {
+        lastEnvelopeAt = SystemClock.elapsedRealtime()
+        val amount = result.fen
+        if (amount == null) {
+            missingPacket.value = book to System.currentTimeMillis()
+            WeChatNotificationListenerService.log("未读到红包金额，可在首页补记")
+            return
+        }
+        missingPacket.value = null
+        val capture = Capture(
+            ParsedWeChatTransaction(amount, TransactionType.EXPENSE, "微信红包", "转账红包"),
+            CaptureKind.PACKET, System.currentTimeMillis(), accountId = result.account, verifyFirst = !result.confirmed
+        )
+        serviceScope.launch { WeChatNotificationListenerService.process(applicationContext, capture, book) }
+    }
+
+    private fun stopCheck() {
+        recheck?.let { handler.removeCallbacks(it) }
+        recheck = null
+    }
+
+    private fun clearState() {
+        packets.clear()
+        stopCheck()
+        clearPending()
         lastScreen = null
     }
 
-    override fun onInterrupt() { clearPending() }
+    override fun onInterrupt() { clearState() }
 
     override fun onDestroy() {
         connected.value = false
-        clearPending()
+        clearState()
         serviceScope.cancel()
         super.onDestroy()
-    }
-
-    private fun collectTexts(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int, budget: Int): Int {
-        if (node.isPassword || depth > 24 || budget <= 0) return 0
-        val value = if (node.isEditable) null else node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription
-        if (value != null && value.length in 1..64) out.add(value.toString().trim())
-        var used = 1
-        for (i in 0 until minOf(node.childCount, budget)) {
-            if (used >= budget) break
-            val child = node.getChild(i) ?: continue
-            used += collectTexts(child, out, depth + 1, budget - used)
-        }
-        return used
     }
 
     data class PayScreenInfo(val merchant: String, val amountFen: Long) {
@@ -95,6 +211,10 @@ class WeChatPayAccessibilityService : AccessibilityService() {
     private data class Pending(val name: String, val ledgerId: Long, val amount: Long?, val time: Long)
 
     companion object {
+        private const val WECHAT = WeChatNotificationListenerService.WECHAT_PACKAGE
+        private val missingPacket = MutableStateFlow<Pair<Long, Long>?>(null)
+        val packetHint = missingPacket.asStateFlow()
+        fun dismissHint() { missingPacket.value = null }
         private val connected = MutableStateFlow(false)
         val isConnected = connected.asStateFlow()
         private val successLabels = setOf("支付成功", "付款成功", "转账成功", "支付完成", "支付成功，对方已收款")
@@ -202,11 +322,11 @@ class WeChatPayAccessibilityService : AccessibilityService() {
 
         fun parsePaySuccessTexts(texts: List<String>): PayScreenInfo? {
             val (amountIndex, amount) = paymentAmount(texts) ?: return null
-            var merchant: String? = null
+            var merchant: String? = WeChatReceipts.explicitMerchant(texts)
 
             // 1. Prefer explicit "收款方" / "收款商户" label near the amount
             for (i in maxOf(0, amountIndex - 6)..minOf(texts.lastIndex - 1, amountIndex + 6)) {
-                if (texts[i] == "收款方" || texts[i] == "收款商户") {
+                if (merchant == null && (texts[i] == "收款方" || texts[i] == "收款商户")) {
                     val next = texts[i + 1]
                     if (isValidMerchantCandidate(next)) {
                         merchant = next

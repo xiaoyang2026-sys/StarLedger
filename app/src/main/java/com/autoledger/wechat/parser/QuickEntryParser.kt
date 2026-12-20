@@ -21,7 +21,7 @@ object QuickEntryParser {
     private val datePattern = Regex("""(?<!\d)(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?!\d)""")
     private val amount = Regex("""(?<![\d.,])([+\-])?\s*[¥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?!\d|\.\d)\s*(?:元)?""")
     private val income = Regex("""收入|入账|工资|发薪|薪水|奖金|兼职|稿费|分红|收款|收到|理财收益|利息收入|租金收入""")
-    private val method = Regex("""微信零钱|微信支付|支付宝|微信|信用卡|储蓄卡|借记卡|银行卡|现金|花呗""")
+    private val method = Regex("""零钱通|微信零钱|微信支付|支付宝|微信|信用卡|储蓄卡|借记卡|银行卡|现金|花呗""")
     private val labels = Regex("""^(?:收入|支出|消费|报销|退款|收到|支付|收款|转账给)\s*[:：]?\s*""")
     private val movement = Accounts.movements.keys.sortedByDescending { it.length }
 
@@ -43,7 +43,8 @@ object QuickEntryParser {
         val clean = datePattern.replace(text, " ").replace(Regex("""前天|昨天|昨日|今天|今日"""), " ").trim()
         val wallet = when {
             "支付宝" in clean -> Accounts.ALIPAY
-            "微信" in clean -> Accounts.WECHAT
+            "零钱通" in clean -> Accounts.LINGQIANTONG
+            "微信" in clean || "红包" in clean -> Accounts.WECHAT
             else -> Accounts.CASH
         }
         val account = Accounts.fromText(clean, wallet)

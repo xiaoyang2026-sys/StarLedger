@@ -29,6 +29,7 @@ data class AccountBalance(val account: AccountEntity, val balance: Long)
 object Accounts {
     const val CASH = "cash"
     const val WECHAT = "wechat"
+    const val LINGQIANTONG = "lingqiantong"
     const val ALIPAY = "alipay"
     const val BANK = "bank"
     const val CREDIT = "credit"
@@ -39,7 +40,7 @@ object Accounts {
     const val OTHER = "other"
 
     val names = linkedMapOf(
-        CASH to "现金", WECHAT to "微信零钱", ALIPAY to "支付宝", BANK to "储蓄卡",
+        CASH to "现金", WECHAT to "微信零钱", LINGQIANTONG to "零钱通", ALIPAY to "支付宝", BANK to "储蓄卡",
         CREDIT to "信用卡", SAVINGS to "存款", INVESTMENT to "投资账户",
         RECEIVABLE to "应收借款", LOAN to "应还借款", OTHER to "未指定"
     )
@@ -63,6 +64,7 @@ object Accounts {
     fun fromText(text: String, fallback: String): String = when {
         text.contains("信用卡") || text.contains("花呗") || text.contains("白条") -> CREDIT
         text.contains("银行卡") || text.contains("储蓄卡") || text.contains("借记卡") || text.contains("银行") -> BANK
+        text.contains("零钱通") -> LINGQIANTONG
         text.contains("零钱") -> WECHAT
         text.contains("支付宝") || text.contains("余额宝") -> ALIPAY
         text.contains("现金") -> CASH

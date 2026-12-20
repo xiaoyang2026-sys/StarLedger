@@ -58,7 +58,7 @@ fun accountName(key: String?, accounts: List<AccountBalance>): String =
     accounts.firstOrNull { it.account.key == key }?.account?.name ?: Accounts.names[key] ?: "未指定"
 
 fun accountIcon(kind: String) = when (kind) {
-    Accounts.WECHAT -> Icons.Rounded.ChatBubble
+    Accounts.WECHAT, Accounts.LINGQIANTONG -> Icons.Rounded.ChatBubble
     Accounts.ALIPAY -> Icons.Rounded.AccountBalanceWallet
     Accounts.BANK -> Icons.Rounded.AccountBalance
     Accounts.CREDIT -> Icons.Rounded.CreditCard

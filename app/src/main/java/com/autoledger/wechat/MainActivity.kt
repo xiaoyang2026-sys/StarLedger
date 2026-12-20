@@ -183,6 +183,7 @@ private fun filePicker(model: LedgerViewModel): (LedgerFile, LedgerBookEntity) -
             when (operation) {
                 LedgerFile.CSV -> csv.launch("微记账_明细_$stamp.csv")
                 LedgerFile.BACKUP -> backup.launch("微记账_备份_$stamp.json")
+                LedgerFile.PHOTO -> open.launch(arrayOf("image/*"))
                 LedgerFile.RESTORE, LedgerFile.STATEMENT -> open.launch(arrayOf("*/*"))
             }
         } catch (_: android.content.ActivityNotFoundException) {

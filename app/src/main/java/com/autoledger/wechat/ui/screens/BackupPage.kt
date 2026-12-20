@@ -26,6 +26,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.autoledger.wechat.ui.components.*
+import android.app.DatePickerDialog
+import androidx.compose.ui.platform.LocalContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -38,6 +43,9 @@ internal fun BackupPage(vm: LedgerViewModel, report: MonthReport, files: (Ledger
         item {
             Panel {
                 TitleRow("导入到「${report.book.name}」")
+                MenuLine("微信支付截图", Icons.Rounded.DocumentScanner, "本机识别支付卡片与红包账单，补全商户或补记") {
+                    if (!vm.fileBusy) files(LedgerFile.PHOTO)
+                }
                 MenuLine("微信、支付宝与银行账单", Icons.Rounded.FileDownload, "选择 CSV 或 XLSX 明细文件") {
                     if (!vm.fileBusy) files(LedgerFile.STATEMENT)
                 }
@@ -64,13 +72,17 @@ internal fun BackupPage(vm: LedgerViewModel, report: MonthReport, files: (Ledger
 
 @Composable
 internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
+    val context = LocalContext.current
     val excluded = remember(data) { mutableStateMapOf<String, Boolean>() }
     val approved = remember(data) { mutableStateMapOf<String, Boolean>() }
     var viewSuspected by remember(data) {
-        mutableStateOf(data is Preview.Bills && data.preview.ready.isEmpty() && data.preview.possible.isNotEmpty())
+        mutableStateOf(data is Preview.Bills && data.preview.ready.isEmpty() && data.preview.repairs.isEmpty() && data.preview.possible.isNotEmpty())
     }
     val bills = (data as? Preview.Bills)?.preview
-    val count = (bills?.ready?.size ?: 0) - excluded.size + approved.size
+    val fillCount = bills?.repairs?.count { it.from.uid !in excluded } ?: 0
+    val newCount = (bills?.ready?.count { it.uid !in excluded } ?: 0) + approved.size
+    val count = fillCount + newCount
+    val photo = bills?.file?.photo
     fun select(row: TransactionEntity, selected: Boolean) {
         if (viewSuspected) {
             if (selected) approved[row.uid] = true else approved.remove(row.uid)
@@ -80,7 +92,7 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
     }
     AlertDialog(
         onDismissRequest = vm::cancelPreview,
-        title = { Text(if (bills != null) "核对账单" else "恢复备份", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
+        title = { Text(if (photo != null) "核对微信截图" else if (bills != null) "核对账单" else "恢复备份", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 440.dp)) {
                 when (data) {
@@ -98,15 +110,32 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                     is Preview.Bills -> {
                         val preview = data.preview
                         item {
-                            Text("${TransactionSource.labels[preview.file.source]} → ${data.bookName}", fontWeight = FontWeight.SemiBold)
+                            Text("${if (photo != null) "截图识别" else TransactionSource.labels[preview.file.source]} → ${data.bookName}", fontWeight = FontWeight.SemiBold)
+                            if (photo != null) {
+                                Caption("截图仅在本机识别。请核对金额、付款账户和日期。")
+                                if (photo.missingDate) {
+                                    OutlinedButton({
+                                        val day = photo.day
+                                        val dialog = DatePickerDialog(context, { _, y, m, d ->
+                                            vm.photoDay(LocalDate.of(y, m + 1, d))
+                                        }, day.year, day.monthValue - 1, day.dayOfMonth)
+                                        dialog.datePicker.maxDate = System.currentTimeMillis()
+                                        dialog.show()
+                                    }, enabled = !vm.fileBusy) { Text("交易日期  ${photo.day}  ·  修改", fontSize = 13.sp) }
+                                    Caption("缺少日期的卡片按上方日期匹配。旧截图请先调整日期。")
+                                }
+                            }
                             Spacer(Modifier.height(9.dp))
-                            Text("可导入 ${preview.ready.size} 笔，重复 ${preview.duplicates} 笔，未识别或未完成 ${preview.file.ignored} 行。")
+                            if (preview.repairs.isNotEmpty()) {
+                                Text("补全 ${preview.repairs.size} 笔 · 新增 ${preview.ready.size} 笔", color = colors.primary, fontWeight = FontWeight.SemiBold)
+                                Caption("补全只更新匹配的原账单，保留原金额和备注。已跳过 ${preview.duplicates} 笔重复记录。")
+                            } else Text("可导入 ${preview.ready.size} 笔，重复 ${preview.duplicates} 笔，未识别或未完成 ${preview.file.ignored} 行。")
                             if (preview.file.otherCurrency > 0) Caption("已跳过 ${preview.file.otherCurrency} 行其他币种。")
                             if (preview.file.unclearDirection > 0) Caption("有 ${preview.file.unclearDirection} 行无法确定收支方向，已跳过。")
                             Spacer(Modifier.height(10.dp))
                             if (preview.possible.isNotEmpty()) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Option("可导入 ${preview.ready.size}", !viewSuspected, compact = true,
+                                    Option("可导入 ${preview.ready.size + preview.repairs.size}", !viewSuspected, compact = true,
                                         modifier = Modifier.weight(1f)) { viewSuspected = false }
                                     Option("疑似重复 ${preview.possible.size}", viewSuspected, compact = true,
                                         modifier = Modifier.weight(1f)) { viewSuspected = true }
@@ -114,7 +143,24 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                                 Spacer(Modifier.height(8.dp))
                             }
                             Caption(if (viewSuspected) "这些记录与已有账单金额相同、时间接近。请只勾选确实发生的额外交易。"
+                                else if (photo != null) "取消勾选可跳过单笔。"
                                 else "取消勾选可以跳过单笔。转账只影响账户余额，导入后请核对转入和转出账户。")
+                        }
+                        if (!viewSuspected) items(preview.repairs, key = { it.from.uid }) { repair ->
+                            val checked = repair.from.uid !in excluded
+                            val changed = repair.changed
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(colors.primaryContainer).clickable(enabled = !vm.fileBusy) {
+                                    select(repair.from, !checked)
+                                }.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked, null, Modifier.padding(end = 7.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(changed.merchant, maxLines = 2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Caption("补全 · ${photoTime(changed.timestamp)} · ${changed.category}")
+                                    Caption(Accounts.names[changed.accountId] ?: "保留原账户")
+                                }
+                                Text(cash(changed.amountFen), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            }
                         }
                         val rows = if (viewSuspected) preview.possible else preview.ready
                         items(rows, key = { it.uid }) { row ->
@@ -125,7 +171,8 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
                                 Checkbox(selected, null, Modifier.padding(end = 8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(row.merchant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                                    Caption("${row.timestamp.localDate()} · ${TransactionType.labels[row.type]}")
+                                    if (photo != null) Caption("${photoTime(row.timestamp)} · ${Accounts.names[row.accountId] ?: "未指定"}")
+                                    else Caption("${row.timestamp.localDate()} · ${TransactionType.labels[row.type]}")
                                     if (!LocalAmountsHidden.current && row.note.isNotBlank()) Text(row.note, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         fontSize = 12.sp, color = colors.onSurfaceVariant)
                                 }
@@ -138,9 +185,12 @@ internal fun ImportDialog(vm: LedgerViewModel, data: Preview) {
         },
         confirmButton = {
             Button({ vm.confirmImport(excluded.keys.toSet(), approved.keys.toSet()) }, enabled = !vm.fileBusy && (bills == null || count > 0)) {
-                Text(when { vm.fileBusy -> "正在导入"; bills == null -> "确认合并"; else -> "导入 $count 笔" })
+                Text(when { vm.fileBusy -> "正在导入"; bills == null -> "确认合并"; fillCount > 0 && newCount == 0 -> "补全 $fillCount 笔"; fillCount > 0 -> "确认 $count 笔"; else -> "导入 $count 笔" })
             }
         },
         dismissButton = { TextButton(vm::cancelPreview, enabled = !vm.fileBusy) { Text("取消") } }
     )
 }
+
+private val photoFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private fun photoTime(stamp: Long) = Instant.ofEpochMilli(stamp).atZone(ZoneId.systemDefault()).format(photoFormat)

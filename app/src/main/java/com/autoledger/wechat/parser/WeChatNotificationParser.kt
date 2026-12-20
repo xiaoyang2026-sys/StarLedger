@@ -32,7 +32,7 @@ object WeChatNotificationParser {
     )
     private val refund = Regex("""退款(?:成功|到账|已到账|入账|至|金额)|已(?:成功)?退[款回]|退回(?:到账|成功)|返现(?:到账|成功)|已返现|退款\s*[:¥\d].*到账""")
     private val income = Regex("""收款(?:到账|成功|金额|通知)|已收款|收到(?:一笔)?(?:微信)?(?:转账|付款|红包)|向你转账|转账已收款|收入到账|已到账|到账金额|^到账""")
-    private val expense = Regex("""已支付|已付款|支付成功|付款成功|支付完成|交易成功|支付凭证|扣费成功|扣款成功|已扣[款费]|消费成功|[实已]付|免密支付|自动扣费|零钱支付|付款金额|支付金额|付款给|转账成功|向.{1,60}?(?:支付|付款|转账)|在.{1,60}?消费|(?:支付|付款|消费|支出|扣款)\s*[:¥\d]""")
+    private val expense = Regex("""已支付|已付款|支付成功|付款成功|支付完成|交易成功|支付凭证|扣费成功|扣款成功|已扣[款费]|消费成功|[实已]付|免密支付|自动扣费|零钱支付|使用.{1,24}?支付|付款金额|支付金额|付款给|转账成功|向.{1,60}?(?:支付|付款|转账)|在.{1,60}?消费|(?:支付|付款|消费|支出|扣款)\s*[:¥\d]""")
     private val settledMovement = Regex(
         """(?:信用卡还款|还信用卡|零钱提现|零钱充值|提现|取现|偿还本金|借款到账|零钱通(?:转入|转出)|转入零钱通|转出零钱通)(?:已)?(?:成功|到账|完成|金额)|(?:已成功|已)(?:提现|取现|还信用卡|转入零钱通|转出零钱通)"""
     )
@@ -43,8 +43,9 @@ object WeChatNotificationParser {
     private val actual = Regex("""(?:实际支付|实付(?:金额)?|实际付款|实际到账|实收(?:金额)?|本次支付)\s*:?\s*$""")
     private val merchantPatterns = listOf(
         Regex("""向\s*(.{1,48}?)\s*(?:付款|支付|转账)"""),
-        Regex("""(?:收款方|收款商户|商户(?:名称)?|商家(?:名称)?|付款给|转账给|付款方)\s*:?\s*([^,。\n:;¥]{1,48}?)(?=\s+(?:支付|付款|交易|商品|金额|订单|时间)|[,。\n:;¥]|$)"""),
+        Regex("""(?:收款方|收款商户|交易对方|商户(?:名称|全称|名)?|商家(?:名称|全称|名)?|付款给|转账给|付款方)\s*:?\s*([^,。\n:;¥]{1,48}?)(?=\s+(?:支付|付款|交易|商品|金额|订单|时间|使用|扣款|实付|已扣|账单详情)|[,。\n:;¥]|$)"""),
         Regex("""在\s*(.{1,48}?)\s*(?:消费|支付|付款)"""),
+        Regex("""(?:已扣费|已支付|已付款|扣款成功)\s*:?\s*¥?\s*[\d.,]+\s*元?\s*(?:,|、|;|[-—]|\()\s*(?:收款方:|商户:)?([^,;。\n¥()]{2,45}?)(?=\s+(?:支付|使用|交易)|[,;。\n¥()]|$)"""),
         Regex("""([^,。\n:;¥]{1,36}?)\s*(?:自动扣费|免密支付|扣款成功|向你转账)""")
     )
 
@@ -55,9 +56,16 @@ object WeChatNotificationParser {
         val prefix = sender.find(heading) ?: if (heading in listOf("", "微信", "WeChat")) sender.find(body) else null
         val account = prefix?.groupValues?.get(1) ?: return null
         val text = (heading.removePrefix(account) + " " + body.removePrefix(account)).trim(' ', ':')
+            .replace(Regex("""^\[\d+条]\s*(?:微信支付|微信红包|微信收款助手)?\s*:?"""), "").trim()
         if (text.isBlank() || unsuccessful.containsMatchIn(text)) return null
+        val packet = account == "微信红包" || ("红包" in text &&
+            !Regex("""红包抵扣|优惠红包|红包优惠|红包立减|红包抵现|红包封面|领红包|红包雨""").containsMatchIn(text))
+        val packetSent = packet && Regex("""(?:红包(?:发送成功|已发出|已发送|发出成功|发放成功|支付成功)|(?:已发送|已发出|成功发送|成功发出)(?:一[个笔])?(?:微信)?红包|发红包成功|已扣费.{0,45}微信红包|微信红包.{0,15}已扣费)""").containsMatchIn(text)
+        if (packet && Regex("""领取了你的红包|领取了你发|你发出的红包|已被领完|已被领取|已领取你的红包|红包已领完""").containsMatchIn(text) &&
+            !refund.containsMatchIn(text)) return null
         val type = when {
             refund.containsMatchIn(text) -> TransactionType.REFUND
+            packetSent -> TransactionType.EXPENSE
             settledMovement.containsMatchIn(text) -> TransactionType.TRANSFER
             account == "微信红包" && ("已领取" in text || "已存入零钱" in text) -> TransactionType.INCOME
             account == "微信红包" && ("发出成功" in text || "已发出" in text) -> TransactionType.EXPENSE
@@ -72,12 +80,14 @@ object WeChatNotificationParser {
             val category = PaymentParser.movement(text)
             return ParsedWeChatTransaction(fen, type, category, category)
         }
-        if (account == "微信红包" && type != TransactionType.REFUND) {
-            return ParsedWeChatTransaction(fen, type, account, "转账红包")
+        if (packet && type != TransactionType.REFUND) {
+            return ParsedWeChatTransaction(fen, type, "微信红包", "转账红包")
         }
-        val merchant = merchantPatterns.asSequence()
+        val merchant = WeChatReceipts.parse(body.lines()).singleOrNull()?.takeIf { it.amountFen == fen }?.merchant
+            ?: merchantPatterns.asSequence()
             .mapNotNull { it.find(text)?.groupValues?.get(1)?.trim() }
-            .firstOrNull { it.isNotEmpty() && it !in genericMerchants && it !in listOf("零钱", "银行卡", "商家") }
+            .firstOrNull { it.isNotEmpty() && it !in genericMerchants && it !in listOf("零钱", "零钱通", "银行卡", "商家") &&
+                !it.startsWith("使用") && !it.startsWith("支付方式") && !it.startsWith("余额") && !it.startsWith("优惠") }
             ?: when (type) {
                 TransactionType.REFUND -> "微信退款"
                 TransactionType.INCOME -> "微信收款"

@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.autoledger.wechat.data.*
+import com.autoledger.wechat.parser.WeChatReceipts
+import java.time.LocalTime
 import com.autoledger.wechat.ui.startMillis
 import com.autoledger.wechat.ui.annualReport
 import java.time.ZoneId
@@ -35,6 +37,118 @@ class LedgerDatabaseTest {
         db = Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build()
         writer = LedgerWriter(db)
         runBlocking { db.ledgerBookDao().insert(LedgerBookEntity(1, "默认账本")) }
+    }
+
+    private fun twoCards() = WeChatReceipts.parse(listOf(
+        "12:16", "清风大学食堂", "使用零钱通支付", "¥12.50", "账单详情",
+        "12:28", "清风大学食堂", "使用零钱通支付", "¥6.50", "账单详情", "我的账单", "支付服务", "优惠"
+    ))
+
+    private suspend fun twoNotices(): List<TransactionEntity> {
+        val dao = db.transactionDao()
+        val rows = twoCards().map { slip ->
+            val row = slip.asRow(1, today, ZoneId.systemDefault())
+            row.copy(timestamp = row.timestamp + 41_000L, source = TransactionSource.WECHAT_AUTO,
+                category = "其他", accountId = Accounts.WECHAT, merchant = "微信支付",
+                noticeId = "test-" + row.uid, screenMatched = false, note = "保留备注")
+        }
+        dao.insertAll(rows)
+        return rows
+    }
+
+    @Test fun delayedCardsRepairBothOriginalRowsAndNeverChangeTotals() = runBlocking {
+        val zone = ZoneId.systemDefault()
+        val at = today.atTime(LocalTime.of(16, 44)).atZone(zone).toInstant().toEpochMilli()
+        val dao = db.transactionDao()
+        val old = twoNotices()
+        val before = dao.totals(1, 0, Long.MAX_VALUE)
+        val result = WeChatReconciliation.applyVisible(db, 1, twoCards(), at, zone)
+        assertEquals(2, result.repaired)
+        assertEquals(0, result.waiting)
+        assertEquals(0, WeChatReconciliation.applyVisible(db, 1, twoCards(), at, zone).repaired)
+        assertEquals(before, dao.totals(1, 0, Long.MAX_VALUE))
+        val actual = dao.getAllOnce().sortedBy { it.timestamp }
+        assertEquals(old.map { it.uid }, actual.map { it.uid })
+        assertEquals(old.map { it.timestamp }, actual.map { it.timestamp })
+        assertTrue(actual.all { it.merchant == "清风大学食堂" && it.category == "餐饮美食" &&
+            it.note == "保留备注" && it.accountId == Accounts.LINGQIANTONG })
+        assertEquals(-1900L, db.accountDao().netChange(1, Accounts.LINGQIANTONG))
+        assertEquals(0L, db.accountDao().netChange(1, Accounts.WECHAT))
+    }
+
+    @Test fun screenshotSelectionCannotClobberManualCorrectionsOrInsertDuplicates() = runBlocking {
+        val dao = db.transactionDao()
+        twoNotices()
+        val file = ReceiptPhoto(twoCards(), today).statement(1)
+        val first = StatementImport.preview(db, file)
+        assertEquals(2, first.repairs.size)
+        assertEquals(0, first.ready.size)
+        assertEquals(0, StatementImport.applySelection(db, first, file.rows.map { it.uid }.toSet()).repaired)
+        val original = first.repairs[0].old
+        writer.save(original.copy(merchant = "保留手工店名"), false)
+        val applied = StatementImport.applySelection(db, first)
+        assertEquals(1, applied.repaired)
+        assertEquals(0, applied.added)
+        assertEquals("保留手工店名", dao.getById(original.id)?.merchant)
+        assertEquals(ImportCounts(0, 0), StatementImport.applySelection(db, first))
+        assertEquals(2, dao.getAllOnce().size)
+        assertEquals(1900L, dao.totals(1, 0, Long.MAX_VALUE).net)
+    }
+
+    @Test fun twoEqualPaymentsDoNotGetTheWrongName() = runBlocking {
+        val dao = db.transactionDao()
+        val first = twoNotices().first()
+        dao.insert(first.copy(uid = "another", timestamp = first.timestamp + 1, noticeId = "second"))
+        val receipt = ReceiptPhoto(twoCards().take(1), today)
+        val dayEnd = today.plusDays(1).startMillis(ZoneId.systemDefault()) - 1
+        assertEquals(0, WeChatReconciliation.applyVisible(db, 1, receipt.slips, dayEnd, ZoneId.systemDefault()).repaired)
+        val preview = StatementImport.preview(db, receipt.statement(1))
+        assertTrue(preview.repairs.isEmpty())
+        assertEquals(1, preview.possible.size)
+        assertEquals(0, StatementImport.save(db, preview))
+        assertEquals(3, dao.getAllOnce().size)
+    }
+
+    @Test fun packetFromAnOldBillGoesToReviewOnlyOnce() = runBlocking {
+        val dao = db.transactionDao()
+        val zone = ZoneId.systemDefault()
+        val date = today.minusDays(1)
+        val detail = WeChatReceipts.parse(listOf("账单详情", "微信红包-发给好友", "-8.88", "当前状态",
+            "已支付", "支付时间", "$date 09:50:05", "交易单号", "WX1234567890123"))
+        assertEquals(1, detail.size)
+        assertEquals(1, WeChatReconciliation.applyVisible(db, 1, detail, System.currentTimeMillis(), zone).waiting)
+        assertEquals(0, WeChatReconciliation.applyVisible(db, 1, detail, System.currentTimeMillis(), zone).waiting)
+        assertEquals(0L, dao.totals(1, 0, Long.MAX_VALUE).net)
+        val waiting = dao.pending(1).first().single()
+        writer.save(waiting, false)
+        assertEquals(888L, dao.totals(1, 0, Long.MAX_VALUE).net)
+        assertEquals(0, WeChatReconciliation.applyVisible(db, 1, detail, System.currentTimeMillis(), zone).waiting)
+        assertEquals(1, dao.getAllOnce().size)
+    }
+
+    @Test fun bundledChineseModelReadsTwoSyntheticDarkPaymentCardsWithoutNetwork() {
+        val bitmap = android.graphics.Bitmap.createBitmap(920, 1480, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(0xff121212.toInt())
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            fun line(value: String, x: Float, y: Float, size: Float) {
+                paint.textSize = size
+                paint.color = 0xffeeeeee.toInt()
+                canvas.drawText(value, x, y, paint)
+            }
+            for (index in 0..1) {
+                val top = index * 720f
+                line(if (index == 0) "12:16" else "12:28", 400f, top + 75, 35f)
+                line("清风大学食堂", 140f, top + 200, 45f)
+                line("使用零钱通支付", 278f, top + 350, 38f)
+                line(if (index == 0) "¥12.50" else "¥6.50", 357f, top + 495, 76f)
+                line("账单详情", 365f, top + 620, 35f)
+            }
+            val result = ReceiptPhoto.recognize(bitmap)
+            assertEquals(listOf(1250L, 650L), result.slips.map { it.amountFen })
+            assertTrue(result.slips.all { it.merchant == "清风大学食堂" && it.account == Accounts.LINGQIANTONG })
+        } finally { bitmap.recycle() }
     }
 
     @After

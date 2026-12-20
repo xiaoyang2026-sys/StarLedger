@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.autoledger.wechat.R
+import com.autoledger.wechat.service.WeChatPayAccessibilityService
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -56,6 +57,8 @@ internal fun LedgerHome(
     bills: List<UpcomingBill>, access: Boolean, connected: Boolean, page: (Page) -> Unit,
     calendar: () -> Unit, files: (LedgerFile) -> Unit
 ) {
+    val packetHint by WeChatPayAccessibilityService.packetHint.collectAsStateWithLifecycle()
+    val screenService by WeChatPayAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val upcoming = bills.firstOrNull { it.subscription.enabled && !it.recordedThisMonth && it.daysAway <= 2L }
     val state = rememberLazyListState()
     val section = "${report.book.id}:${report.month}"
@@ -78,12 +81,26 @@ internal fun LedgerHome(
             ) {
                 HomeShortcut(
                     Icons.Rounded.Bolt, "自动记账",
-                    if (vm.automation && access && connected) colors.primary else colors.tertiary
+                    if (vm.automation && (access && connected || screenService)) colors.primary else colors.tertiary
                 ) { page(Page.AUTOMATION) }
                 ShortcutDivider()
                 HomeShortcut(Icons.Rounded.CalendarMonth, "账单日历", colors.secondary, calendar)
                 ShortcutDivider()
+                HomeShortcut(Icons.Rounded.DocumentScanner, "识别截图", colors.tertiary) { if (!vm.fileBusy) files(LedgerFile.PHOTO) }
+                ShortcutDivider()
                 HomeShortcut(Icons.Rounded.FileDownload, "导入账单", colors.primary) { files(LedgerFile.STATEMENT) }
+            }
+        }
+        val hint = packetHint
+        if (hint != null && hint.first == report.book.id && System.currentTimeMillis() - hint.second in 0..1_800_000L) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp))
+                    .background(colors.primaryContainer).padding(start = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("红包金额未显示", Modifier.weight(1f), color = colors.onPrimaryContainer, fontSize = 13.sp)
+                    TextButton(vm::addPacket) { Text("补记红包") }
+                    ActionIcon(Icons.Rounded.Close, "关闭红包提醒", action = { WeChatPayAccessibilityService.dismissHint() })
+                }
             }
         }
         if (pending > 0 || report.reviewCount > 0) {
@@ -141,13 +158,13 @@ internal fun LedgerHome(
 
 @Composable
 private fun RowScope.HomeShortcut(icon: ImageVector, name: String, tint: Color, action: () -> Unit) {
-    Row(
-        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = action).heightIn(min = 36.dp),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+    Column(
+        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = action).heightIn(min = 50.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, null, Modifier.size(19.dp), tint)
-        Spacer(Modifier.width(5.dp))
-        Text(name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, null, Modifier.size(21.dp), tint)
+        Spacer(Modifier.height(5.dp))
+        Text(name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
