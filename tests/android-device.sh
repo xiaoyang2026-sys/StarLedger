@@ -13,10 +13,13 @@ fi
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager "$image" 'emulator' 'platform-tools' >device-results/sdk.log
 echo no | avdmanager create avd -n ledger_ci -k "$image" -d pixel_5
+# Avoid allocating the phone profile's full data partition on small runners.
+sed -i '/^disk.dataPartition.size[[:space:]]*=/d' "$ANDROID_AVD_HOME/ledger_ci.avd/config.ini"
+echo 'disk.dataPartition.size=2048M' >>"$ANDROID_AVD_HOME/ledger_ci.avd/config.ini"
 adb start-server
 device() { adb -s emulator-5580 "$@"; }
 emulator -avd ledger_ci -port 5580 -no-window -no-boot-anim -no-audio -no-snapshot \
-  -no-metrics -gpu swiftshader_indirect -memory 2048 -cores 2 -timezone UTC \
+  -no-metrics -gpu swiftshader_indirect -memory 2048 -partition-size 2048 -cores 2 -timezone UTC \
   >device-results/emulator.log 2>&1 &
 emulator_pid=$!
 trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
